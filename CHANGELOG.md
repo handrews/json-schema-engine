@@ -41,6 +41,20 @@ errors they raise may change between releases.
   evaluation order, child by child, rather than grouped by first segment.
   Built-in keywords never produce strays, so their documents are unchanged.
 
+### Fixed
+
+- A native stack overflow is a `MaxDepthExceededError` wherever it happens.
+  With `maxDepth` set above what the call stack holds, the interpreter
+  already converted an overflow during evaluation, but one raised while the
+  output document was assembled, or anywhere inside a runtime-compiled
+  artifact (`compileValidator`, `compileList`, `compileEvaluator`), surfaced
+  as the runtime's own `RangeError`. A compiled evaluator was the likeliest
+  to meet it: emitted code spends about one frame per schema application,
+  so it could finish a run whose tree the renderers could not walk.
+  `rethrowStackOverflow` is exported from `@json-schema-engine/core` for a
+  caller wrapping its own recursive step. A standalone module is unchanged
+  and still throws `RangeError` in that situation.
+
 ## [0.0.6] - 2026-10-06
 
 Informative errors

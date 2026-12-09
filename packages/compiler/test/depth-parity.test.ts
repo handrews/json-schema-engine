@@ -274,3 +274,120 @@ describe("standalone modules: structural depth parity", () => {
     expect(validate(shallow)).toBe(engine.evaluate(uri, shallow).valid);
   });
 });
+
+// D14. `maxDepth` counts schema applications, and each surface spends a
+// different number of native frames on one: with the limit set above what
+// the stack holds, the overflow is the runtime's own RangeError. Every
+// surface converts it, wherever it happens — in the interpreter's
+// evaluation, in emitted code, or afterwards while the output document is
+// assembled from a tree the run did manage to record.
+describe("native stack overflow is typed on every surface (D14)", () => {
+  const SCHEMA = {
+    properties: {
+      next: { $ref: "#" },
+      leaf: { type: "string" },
+    },
+  };
+  const UNBOUNDED = 1_000_000;
+  const nest = (depth: number): JsonValue => {
+    let instance: JsonValue = { leaf: "x" };
+    for (let i = 0; i < depth; i++) instance = { next: instance };
+    return instance;
+  };
+  const thrownBy = (run: () => unknown): unknown => {
+    try {
+      run();
+    } catch (err) {
+      return err;
+    }
+    return undefined;
+  };
+  const setup = (name: string) => {
+    const engine = createEngine({ maxDepth: UNBOUNDED });
+    const uri = engine.registerSchema(SCHEMA, `https://depth.example/${name}`);
+    return { engine, uri };
+  };
+
+  it("emitted code that overflows throws MaxDepthExceededError", () => {
+    const { engine, uri } = setup("native-run");
+    const deep = nest(50_000);
+    const options = { maxDepth: UNBOUNDED };
+
+    const flag = compileValidator(engine, uri, options);
+    expect(flag.validate(nest(3))).toBe(true);
+    expect(() => flag.validate(deep)).toThrow(MaxDepthExceededError);
+
+    const list = compileList(engine, uri, options);
+    expect(() => list.evaluateList(deep)).toThrow(MaxDepthExceededError);
+
+    const annotated = compileList(engine, uri, {
+      ...options,
+      annotations: true,
+    });
+    expect(() => annotated.evaluateList(deep)).toThrow(MaxDepthExceededError);
+
+    const evaluator = compileEvaluator(engine, uri, options);
+    expect(() => evaluator.evaluate(deep)).toThrow(MaxDepthExceededError);
+    expect(() => evaluator.evaluate(deep, { output: "list" })).toThrow(
+      MaxDepthExceededError,
+    );
+  });
+
+  it("the interpreter's evaluation still converts its own overflow", () => {
+    const { engine, uri } = setup("native-interpreter");
+    const deep = nest(50_000);
+    expect(() => engine.evaluate(uri, deep)).toThrow(MaxDepthExceededError);
+    expect(() => engine.evaluate(uri, deep, { output: "verbose" })).toThrow(
+      MaxDepthExceededError,
+    );
+  });
+
+  // The emitted code spends about one frame per application and the
+  // renderers several, so there is a band of depths the run survives and
+  // the assembly does not. Where the band sits depends on the runtime's
+  // stack, so the test walks a ladder of depths: no rung may leak a
+  // RangeError, and at least one must fail in assembly rather than the run.
+  it.each([
+    ["list with the trace", { output: "list", trace: true }],
+    ["verbose", { output: "verbose" }],
+    [
+      "hierarchical at the verbose level with the trace",
+      { output: "hierarchical", verbose: true, trace: true },
+    ],
+  ] as const)("assembling %s converts an overflow", (_name, output) => {
+    const { engine, uri } = setup("native-assembly");
+    const evaluator = compileEvaluator(engine, uri, {
+      maxDepth: UNBOUNDED,
+      verbose: true,
+    });
+    expect(evaluator.evaluate(nest(3), output).valid).toBe(true);
+
+    const messages: string[] = [];
+    for (const depth of [1000, 2000, 3000, 4000, 6000, 9000]) {
+      const err = thrownBy(() => evaluator.evaluate(nest(depth), output));
+      if (err === undefined) continue;
+      expect(err).toBeInstanceOf(MaxDepthExceededError);
+      messages.push((err as Error).message);
+    }
+    expect(messages.some((m) => m.startsWith("assembling the output"))).toBe(
+      true,
+    );
+  });
+
+  // The relevant level leaves record-free applications out before it
+  // renders (render-pruning), so a valid chain costs `detailed` nothing to
+  // assemble however deep the run went, while the verbose level, which
+  // keeps every application, cannot rebuild the same tree.
+  it("detailed renders a record-free chain the verbose level cannot", () => {
+    const { engine, uri } = setup("native-pruned");
+    const evaluator = compileEvaluator(engine, uri, {
+      maxDepth: UNBOUNDED,
+      verbose: true,
+    });
+    const chain = nest(2000);
+    expect(evaluator.evaluate(chain, { output: "detailed" }).valid).toBe(true);
+    expect(() => evaluator.evaluate(chain, { output: "verbose" })).toThrow(
+      MaxDepthExceededError,
+    );
+  });
+});

@@ -11,6 +11,7 @@ import {
   pruneRecordFree,
   renderBasic,
   resolveOutputDemand,
+  rethrowStackOverflow,
   schemaLocation,
   type AnnotationSelection,
   type AnnotationUnit,
@@ -152,6 +153,11 @@ export interface CompiledEvaluator {
   source: string;
 }
 
+// Emitted code counts its own depth against `maxDepth`, but with the limit
+// set above what the stack holds the overflow is native. Every artifact
+// converts it, as the interpreter does.
+const COMPILED_RUN = "compiled evaluation";
+
 /**
  * Compile a registered schema into a flag-mode validator. The artifact
  * binds to a snapshot of the engine's schema and dialect registries taken at
@@ -184,13 +190,20 @@ export function compileValidator(
     engine.formats,
     plan.formats,
   );
+  const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
   const validate = instantiate(
     source,
     runtime,
     plan.targets.map((t) => t.ref),
   );
   return {
-    validate: (instance: JsonValue) => validate(instance),
+    validate: (instance: JsonValue) => {
+      try {
+        return validate(instance);
+      } catch (err) {
+        rethrowStackOverflow(err, COMPILED_RUN, maxDepth);
+      }
+    },
     plan,
     source,
   };
@@ -237,8 +250,16 @@ export function compileList(
   const rootLocation = schemaLocation(root.baseUri, root.pointer);
   const keep = typeof selection === "object" ? selection.keep : undefined;
 
+  const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
   if (!collect) {
-    const evaluateList = instantiateList<ErrorUnit>(source, runtime, targets);
+    const rawList = instantiateList<ErrorUnit>(source, runtime, targets);
+    const evaluateList = (instance: JsonValue): CompiledListResult => {
+      try {
+        return rawList(instance);
+      } catch (err) {
+        rethrowStackOverflow(err, COMPILED_RUN, maxDepth);
+      }
+    };
     return {
       evaluateList,
       basic: (instance) => {
@@ -257,7 +278,12 @@ export function compileList(
   // flat surface through core's renderer.
   const rawEval = instantiateListAnn<ErrorUnit>(source, runtime, targets);
   const evaluateList = (instance: JsonValue): CompiledListResult => {
-    const r = rawEval(instance);
+    let r;
+    try {
+      r = rawEval(instance);
+    } catch (err) {
+      rethrowStackOverflow(err, COMPILED_RUN, maxDepth);
+    }
     if (!r.valid) return { valid: false, errors: r.errors };
     const anns = keep ? r.annotations.filter(keep) : r.annotations;
     return { valid: true, errors: r.errors, annotations: anns };
@@ -325,6 +351,7 @@ export function compileEvaluator(
   const root = registry.rootRef(schemaUri);
   const rootLocation = schemaLocation(root.baseUri, root.pointer);
   const keep = typeof selection === "object" ? selection.keep : undefined;
+  const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
 
   const evaluate = (
     instance: JsonValue,
@@ -354,7 +381,12 @@ export function compileEvaluator(
         "the verbose level needs an evaluator compiled with verbose: true",
       );
     }
-    const st = run(instance);
+    let st;
+    try {
+      st = run(instance);
+    } catch (err) {
+      rethrowStackOverflow(err, COMPILED_RUN, maxDepth);
+    }
     if (demand.format === "flag") return { valid: st.valid };
     const { units, root: node } = finishTrace(st, keep, demand.verbose);
     // `detailed` builds its keyword-level tree over every application and
@@ -365,21 +397,28 @@ export function compileEvaluator(
     // walk would, the walk is pure overhead; the interpreter, which builds
     // its tree afterwards, prunes while building instead. The verbose
     // level and `trace` take every application.
-    if (
-      demand.format === "detailed" &&
-      !demand.verbose &&
-      evaluateOptions.trace !== true
-    ) {
-      pruneRecordFree(node);
+    // The emitted code spends about one frame per application; the
+    // renderers spend more, so a run can finish with a tree the stack
+    // cannot walk.
+    try {
+      if (
+        demand.format === "detailed" &&
+        !demand.verbose &&
+        evaluateOptions.trace !== true
+      ) {
+        pruneRecordFree(node);
+      }
+      return assembleResult(
+        demand,
+        st.valid,
+        units,
+        node,
+        rootLocation,
+        evaluateOptions.trace === true,
+      );
+    } catch (err) {
+      rethrowStackOverflow(err, "assembling the output", maxDepth);
     }
-    return assembleResult(
-      demand,
-      st.valid,
-      units,
-      node,
-      rootLocation,
-      evaluateOptions.trace === true,
-    );
   };
   return {
     evaluate: evaluate as CompiledEvaluator["evaluate"],

@@ -167,7 +167,11 @@ assert.equal(engine.evaluate(uri, [[]]).valid, true);
 The default bound sits below the runtime's native stack ceiling so the typed
 error fires first. Raise `maxDepth` for legitimately deep documents, within
 what the stack allows; if it is set too high, a native overflow is still
-converted to `MaxDepthExceededError` rather than leaking.
+converted to `MaxDepthExceededError` rather than leaking. That holds for
+evaluation, for assembling the output document afterward, and for an
+artifact from `compileValidator`, `compileList`, or `compileEvaluator`. A
+standalone module is the exception: it enforces `maxDepth` with its own
+error class, and a native overflow there is the runtime's `RangeError`.
 
 ## Array uniqueness
 

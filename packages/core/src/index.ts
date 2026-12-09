@@ -21,6 +21,7 @@ import {
 } from "./registry.js";
 import {
   createFragmentRunner,
+  rethrowStackOverflow,
   runEvaluation,
   type FragmentRunner,
 } from "./engine.js";
@@ -133,6 +134,7 @@ export {
   createFragmentRunner,
   evaluateFragment,
   materializePath,
+  rethrowStackOverflow,
   runEvaluation,
 } from "./engine.js";
 export type {
@@ -673,22 +675,28 @@ export class Engine {
     }
     // The verbose level renders every application and `trace` reports
     // every one; the relevant level needs only those with records at or
-    // below them.
-    const root = demand.tracing
-      ? toRenderNode(
-          state.traceRoot!,
-          records,
-          !demand.verbose && options.trace !== true,
-        )
-      : null;
-    const result = assembleResult(
-      demand,
-      valid,
-      { errors, droppedErrors, annotations, droppedAnnotations },
-      root,
-      schemaLocationOf(this.schemas.rootRef(schemaUri), null),
-      options.trace === true,
-    );
+    // below them. Building and rendering the tree recurse once or more per
+    // application, outside the evaluation's own backstop.
+    let result: Result;
+    try {
+      const root = demand.tracing
+        ? toRenderNode(
+            state.traceRoot!,
+            records,
+            !demand.verbose && options.trace !== true,
+          )
+        : null;
+      result = assembleResult(
+        demand,
+        valid,
+        { errors, droppedErrors, annotations, droppedAnnotations },
+        root,
+        schemaLocationOf(this.schemas.rootRef(schemaUri), null),
+        options.trace === true,
+      );
+    } catch (err) {
+      rethrowStackOverflow(err, "assembling the output", this.maxDepth);
+    }
     if (options.positions) {
       this.decorate(result.errors);
       this.decorate(result.annotations);

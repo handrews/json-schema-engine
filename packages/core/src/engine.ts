@@ -776,14 +776,31 @@ function applyWithOverflowBackstop(
   try {
     return applySchema(state, target, cursor, pathNode);
   } catch (err) {
-    if (isStackOverflow(err)) {
-      throw new MaxDepthExceededError(
-        `evaluation exceeded the native call stack (maxDepth=${maxDepth}); ` +
-          `reduce nesting or lower maxDepth`,
-      );
-    }
-    throw err;
+    rethrowStackOverflow(err, "evaluation", maxDepth);
   }
+}
+
+/**
+ * Rethrows `err`, converting a native stack overflow into
+ * {@link MaxDepthExceededError}. For the `catch` around any recursive step
+ * that `maxDepth` does not itself bound: `maxDepth` counts schema
+ * applications, while assembling an output document or running compiled
+ * code spends a different number of frames on each, so a run can stay under
+ * the limit and still exhaust the stack. `what` names the step in the
+ * message ("evaluation", "assembling the output").
+ */
+export function rethrowStackOverflow(
+  err: unknown,
+  what: string,
+  maxDepth: number,
+): never {
+  if (isStackOverflow(err)) {
+    throw new MaxDepthExceededError(
+      `${what} exceeded the native call stack (maxDepth=${maxDepth}); ` +
+        `reduce nesting or lower maxDepth`,
+    );
+  }
+  throw err;
 }
 
 /** Options for {@link createFragmentRunner}. */

@@ -100,9 +100,11 @@ or milestone:
   under its own metaschema inside registration. D8 is delivered
   (2026-10-13): every `schemaLocation`/`absoluteKeywordLocation` is a
   URI whose fragment percent-encodes exactly what RFC 3986 forbids, with
-  one encode/decode pair in `uri.ts`. Still open: `locate` mishandling an anchor fragment and
-  message-only error context (D13), no stack backstop around output
-  assembly (D14), and the data-position navigation item shared with the
+  one encode/decode pair in `uri.ts`. D14 is delivered (2026-12-08): a native stack
+  overflow while assembling the output, or inside a runtime-compiled
+  artifact, is a `MaxDepthExceededError` like the interpreter's own. Still
+  open: `locate` mishandling an anchor fragment and message-only error
+  context (D13), and the data-position navigation item shared with the
   Python engine (D15). None of those is exercised by the official suite,
   which is why the gates are green.
 
