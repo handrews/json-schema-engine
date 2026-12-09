@@ -255,13 +255,14 @@ const withDropped = <T>(
  * whether it is relevant.
  */
 export interface OutputUnit {
+  // Declared in the order a rendered unit's keys appear.
   valid: boolean;
-  evaluationPath: string;
-  schemaLocation: string;
   instanceLocation: string;
+  schemaLocation: string;
+  evaluationPath: string;
   errors?: Record<string, string>;
-  annotations?: Record<string, unknown>;
   droppedErrors?: Record<string, string>;
+  annotations?: Record<string, unknown>;
   droppedAnnotations?: Record<string, unknown>;
   details?: OutputUnit[];
 }
@@ -338,11 +339,14 @@ export function renderHierarchical(
   input: RenderInput,
   irrelevant: IrrelevantRendering,
 ): OutputUnit {
+  // The key order is part of the document: valid, the three locations
+  // (instance, schema, evaluation path), then what `toUnit` appends in
+  // order — errors, droppedErrors, annotations, droppedAnnotations, details.
   const unitOf = (node: RenderNode): OutputUnit => ({
     valid: node.valid,
-    evaluationPath: node.evaluationPath,
-    schemaLocation: node.schemaLocation,
     instanceLocation: node.inputLocation,
+    schemaLocation: node.schemaLocation,
+    evaluationPath: node.evaluationPath,
   });
 
   const toUnit = (node: RenderNode): OutputUnit | undefined => {
