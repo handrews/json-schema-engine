@@ -30,6 +30,15 @@ errors they raise may change between releases.
 
 ### Changed
 
+- **Breaking for consumers that depend on key order:** the units of the
+  `list` and `hierarchical` documents present their fields in a fixed
+  order: `valid`, `instanceLocation`, `schemaLocation`, `evaluationPath`,
+  `errors`, `droppedErrors`, `annotations`, `droppedAnnotations`,
+  `details`. The three locations used to come as `evaluationPath`,
+  `schemaLocation`, `instanceLocation`. Contents are unchanged, and so are
+  `basic`, `detailed`, `verbose` and the flat `errors` / `annotations`
+  records. The order is the same in the Python engine, so the two
+  serialize these documents byte for byte alike.
 - **Breaking:** a planned unit's key is no longer always its schema
   location. A specialized copy's key is the location followed by
   `|dynamic:{anchor}={declarer}` or `|recursive={declarer}`, so

@@ -46,6 +46,11 @@ errors or annotations. Removing anything else is optional "Output Unit
 Pruning", and the proposal requires every such filtering behavior to be
 configurable and disabled by default.
 
+The fields of a unit always appear in this order: `valid`,
+`instanceLocation`, `schemaLocation`, `evaluationPath`, then `errors` and
+`annotations` (each followed by its `dropped…` counterpart at the verbose
+level), then `details`.
+
 The relevant and verbose levels of `list` and `hierarchical` are this
 engine's mapping of draft-03 relevance onto the proposal's structures, and
 the default departs from the proposal deliberately:
