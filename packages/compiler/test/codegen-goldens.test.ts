@@ -5,8 +5,11 @@
 // deliberate codegen change re-pins them the way plan-census pins are
 // updated. The fixture schemas: the three bench spike schemas, a
 // static-coverage consumer, a runtime-tracked consumer (anyOf contributors),
-// a $dynamicRef island (an unstable site, ADR 0004), and a $dynamicRef
-// resolved statically. The `trace` mode is the evaluator's emission: list
+// a $dynamicRef island (a path-dependent site compiled with specialization
+// off, ADR 0004), the extensible tree whose path-dependent site is
+// specialized (one copy of the shared subtree per declarer, no trampoline),
+// and a $dynamicRef resolved statically. The `trace` mode is the evaluator's
+// emission: list
 // mode plus the recorded application tree. UPDATE_GOLDENS=1 rewrites every
 // golden from the current emitter instead of asserting; review the diff.
 
@@ -34,6 +37,7 @@ const CASES = [
   "static-consumer",
   "tracked-consumer",
   "island",
+  "extensible-tree",
   "dynamic-static",
   "recursive-static",
 ];
@@ -46,14 +50,32 @@ function expectGolden(actual: string, file: string): void {
   expect(actual).toBe(readFileSync(file, "utf8"));
 }
 
-const MODES: Record<string, (engine: Engine, uri: string) => string> = {
-  flag: (engine, uri) => compileValidator(engine, uri).source,
-  list: (engine, uri) => compileList(engine, uri, { errorParams: true }).source,
-  "list-annotations": (engine, uri) =>
-    compileList(engine, uri, { errorParams: true, annotations: true }).source,
-  trace: (engine, uri) =>
-    compileEvaluator(engine, uri, { errorParams: true, annotations: true })
-      .source,
+// Per-fixture compile options: the island fixture turns specialization off,
+// since by default its site compiles and nothing is left to trampoline.
+interface Shared {
+  maxDynamicWinners?: number;
+}
+const OPTIONS: Record<string, Shared> = { island: { maxDynamicWinners: 0 } };
+
+const MODES: Record<
+  string,
+  (engine: Engine, uri: string, shared: Shared) => string
+> = {
+  flag: (engine, uri, shared) => compileValidator(engine, uri, shared).source,
+  list: (engine, uri, shared) =>
+    compileList(engine, uri, { ...shared, errorParams: true }).source,
+  "list-annotations": (engine, uri, shared) =>
+    compileList(engine, uri, {
+      ...shared,
+      errorParams: true,
+      annotations: true,
+    }).source,
+  trace: (engine, uri, shared) =>
+    compileEvaluator(engine, uri, {
+      ...shared,
+      errorParams: true,
+      annotations: true,
+    }).source,
 };
 
 describe("codegen goldens", () => {
@@ -68,7 +90,10 @@ describe("codegen goldens", () => {
           schema,
           `https://codegen.example/${name}`,
         );
-        expectGolden(run(engine, uri), join(DIR, `${name}.${mode}.js`));
+        expectGolden(
+          run(engine, uri, OPTIONS[name] ?? {}),
+          join(DIR, `${name}.${mode}.js`),
+        );
       });
     }
 
@@ -83,6 +108,7 @@ describe("codegen goldens", () => {
       );
       expect(
         compileEvaluator(engine, uri, {
+          ...OPTIONS[name],
           errorParams: true,
           annotations: true,
           verbose: true,

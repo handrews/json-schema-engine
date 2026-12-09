@@ -29,6 +29,7 @@ import {
   compileEvaluator,
   compileList,
   compileValidator,
+  DEFAULT_MAX_DYNAMIC_WINNERS,
   explainCompilation,
 } from "@json-schema-engine/compiler";
 import {
@@ -106,53 +107,76 @@ describe("Leg 1 — fixture corpus: classification and output parity", () => {
             output,
           ).toBeGreaterThan(0);
         } else {
+          // Path-dependent: the anchor is split and nothing is interpreted,
+          // and without specialization the site islands as it always did.
+          expect(plan.targets, output).toHaveLength(0);
+          expect(plan.splitAnchors.length, output).toBeGreaterThan(0);
+          expect(explanation.specializedUnits, output).toBeGreaterThan(0);
+          const islanded = buildPlan(engine, uri, {
+            output,
+            maxDynamicWinners: 0,
+          });
           expect(
-            plan.targets.filter((t) => t.cause === "dynamic").length,
+            islanded.targets.filter((t) => t.cause === "dynamic").length,
             output,
           ).toBeGreaterThan(0);
+          expect(islanded.splitAnchors, output).toEqual([]);
+          expect(explainCompilation(islanded).specializedUnits, output).toBe(0);
         }
       }
     });
 
-    it(`${group.description}: every surface agrees with the interpreter`, () => {
-      const engine = engine2019();
-      const uri = engine.registerSchema(group.schema, "https://rec.example/x");
-      const flag = compileValidator(engine, uri);
-      const list = compileList(engine, uri, {
-        errorParams: true,
-        annotations: true,
-      });
-      const evaluator = compileEvaluator(engine, uri, {
-        errorParams: true,
-        annotations: true,
-      });
-      for (const t of group.tests) {
-        expect(flag.validate(t.data), t.description).toBe(t.valid);
-        const expected = engine.evaluate(uri, t.data, {
-          output: "list",
-          errorParams: true,
-          annotations: true,
-        });
-        const got = list.evaluateList(t.data);
-        expect(got.valid, t.description).toBe(t.valid);
-        expect(got.errors, t.description).toEqual(expected.errors ?? []);
-        expect(got.annotations, t.description).toEqual(expected.annotations);
-        const hier = engine.evaluate(uri, t.data, {
-          output: "hierarchical",
-          errorParams: true,
-          annotations: true,
-          trace: true,
-        });
-        const compiledHier = evaluator.evaluate(t.data, {
-          output: "hierarchical",
-          trace: true,
-        });
-        expect(compiledHier.outputDocument, t.description).toEqual(
-          hier.outputDocument,
+    // A specialized group runs both ways: copies per declarer, and the
+    // island through the trampoline.
+    const caps =
+      group.classification === "static" ? [undefined] : [undefined, 0];
+    it.each(caps)(
+      `${group.description}: every surface agrees with the interpreter (maxDynamicWinners %s)`,
+      (maxDynamicWinners) => {
+        const engine = engine2019();
+        const uri = engine.registerSchema(
+          group.schema,
+          "https://rec.example/x",
         );
-        expect(compiledHier.trace, t.description).toEqual(hier.trace);
-      }
-    });
+        const flag = compileValidator(engine, uri, { maxDynamicWinners });
+        const list = compileList(engine, uri, {
+          errorParams: true,
+          annotations: true,
+          maxDynamicWinners,
+        });
+        const evaluator = compileEvaluator(engine, uri, {
+          errorParams: true,
+          annotations: true,
+          maxDynamicWinners,
+        });
+        for (const t of group.tests) {
+          expect(flag.validate(t.data), t.description).toBe(t.valid);
+          const expected = engine.evaluate(uri, t.data, {
+            output: "list",
+            errorParams: true,
+            annotations: true,
+          });
+          const got = list.evaluateList(t.data);
+          expect(got.valid, t.description).toBe(t.valid);
+          expect(got.errors, t.description).toEqual(expected.errors ?? []);
+          expect(got.annotations, t.description).toEqual(expected.annotations);
+          const hier = engine.evaluate(uri, t.data, {
+            output: "hierarchical",
+            errorParams: true,
+            annotations: true,
+            trace: true,
+          });
+          const compiledHier = evaluator.evaluate(t.data, {
+            output: "hierarchical",
+            trace: true,
+          });
+          expect(compiledHier.outputDocument, t.description).toEqual(
+            hier.outputDocument,
+          );
+          expect(compiledHier.trace, t.description).toEqual(hier.trace);
+        }
+      },
+    );
   }
 
   it("names the winner: the extension's root, not the lexical base", () => {
@@ -171,6 +195,9 @@ describe("Leg 1 — fixture corpus: classification and output parity", () => {
         ref: "#",
         target: "https://rec.example/stable-extension#",
         winner: "https://rec.example/stable-extension",
+        location:
+          "https://rec.example/stable-extension-base#/properties/children/items",
+        targetLocation: "https://rec.example/stable-extension#",
       },
     ]);
   });
@@ -208,8 +235,9 @@ describe("Leg 1 — fixture corpus: classification and output parity", () => {
 });
 
 describe("Leg 2 — official suite: planned targets are the interpreter's targets", () => {
-  // The groups whose sites the planner cannot prove stable, by description.
-  const EXPECTED_ISLANDS = new Set([
+  // The groups with a site whose target depends on the path, by
+  // description: specialized by default, islanded without specialization.
+  const PATH_DEPENDENT = new Set([
     "multiple dynamic paths to the $recursiveRef keyword",
     "dynamic $recursiveRef destination (not predictable at schema compile time)",
   ]);
@@ -234,36 +262,54 @@ describe("Leg 2 — official suite: planned targets are the interpreter's target
   });
 
   for (const { file, group, gi } of cases) {
-    it(`${file}#${String(gi)} ${group.description}`, async () => {
-      const engine = engine2019(true);
-      const uri = await engine.loadSchema(
-        group.schema,
-        `https://rec-suite.example/${file}/${String(gi)}`,
-      );
-      const plan = buildPlan(engine, uri);
-      const explanation = explainCompilation(plan);
-      const islanded = plan.targets.some((t) => t.cause === "dynamic");
-      expect(islanded, "island classification").toBe(
-        EXPECTED_ISLANDS.has(group.description),
-      );
-      const observed = observedResolutions(
-        engine,
-        uri,
-        group.tests.map((t) => t.data),
-      );
-      for (const site of explanation.resolvedDynamicSites) {
-        const seen = observed.get(site.unit);
-        if (seen === undefined) continue; // site not reached by these instances
-        expect([...seen], `${site.unit} → ${site.target}`).toEqual([
-          site.target,
-        ]);
-      }
-      // And the compiled verdicts still match the suite.
-      const flag = compileValidator(engine, uri);
-      for (const t of group.tests) {
-        expect(flag.validate(t.data), t.description).toBe(t.valid);
-      }
-    });
+    it.each([DEFAULT_MAX_DYNAMIC_WINNERS, 0])(
+      `${file}#${String(gi)} ${group.description} (maxDynamicWinners %i)`,
+      async (maxDynamicWinners) => {
+        const engine = engine2019(true);
+        const uri = await engine.loadSchema(
+          group.schema,
+          `https://rec-suite.example/${file}/${String(gi)}`,
+        );
+        const plan = buildPlan(engine, uri, { maxDynamicWinners });
+        const explanation = explainCompilation(plan);
+        const islanded = plan.targets.some((t) => t.cause === "dynamic");
+        const pathDependent = PATH_DEPENDENT.has(group.description);
+        expect(islanded, "island classification").toBe(
+          pathDependent && maxDynamicWinners === 0,
+        );
+        expect(plan.splitAnchors.length > 0, "split classification").toBe(
+          pathDependent && maxDynamicWinners > 0,
+        );
+        const observed = observedResolutions(
+          engine,
+          uri,
+          group.tests.map((t) => t.data),
+        );
+        // Copies of a unit share its location, which is all the trace
+        // shows, so the planned targets are gathered per location: every
+        // target the interpreter applied there is one some copy planned, and
+        // a location planned once resolves to exactly that target.
+        const planned = new Map<string, Set<string>>();
+        for (const site of explanation.resolvedDynamicSites) {
+          const targets = planned.get(site.location) ?? new Set();
+          targets.add(site.targetLocation);
+          planned.set(site.location, targets);
+        }
+        for (const [location, targets] of planned) {
+          const seen = observed.get(location);
+          if (seen === undefined) continue; // site not reached by these instances
+          for (const target of seen) {
+            expect(targets.has(target), `${location} → ${target}`).toBe(true);
+          }
+          if (targets.size === 1) expect([...seen]).toEqual([...targets]);
+        }
+        // And the compiled verdicts still match the suite.
+        const flag = compileValidator(engine, uri, { maxDynamicWinners });
+        for (const t of group.tests) {
+          expect(flag.validate(t.data), t.description).toBe(t.valid);
+        }
+      },
+    );
   }
 });
 

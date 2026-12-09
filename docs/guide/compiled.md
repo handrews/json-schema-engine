@@ -233,10 +233,29 @@ when all of them resolve the reference to the same target it resolves the
 site at compile time and compiles the target like a `$ref` (a fragment-free
 or pointer reference, a target with no bookending `$dynamicAnchor`, a root
 that declares the anchor, or a `$ref` into the 2020-12 metaschema all
-qualify), and 2019-09's `$recursiveRef` is resolved the same way. A site
-whose target could differ along different paths stays an interpreted
-island. `explainCompilation` reports the split and lists the resolved
-sites.
+qualify), and 2019-09's `$recursiveRef` is resolved the same way.
+
+A site whose target differs along different paths is compiled too, by
+specialization. The usual shape is an extensible type: a recursive base
+schema declares an anchor, several extensions re-declare it, and each
+node below an extension must resolve back to that extension. The compiler
+plans the schemas below each declaring resource once per declarer, so
+every copy's reference has one target. The copies report the same schema
+locations, and the output is the interpreter's.
+
+Each declarer adds a copy of everything below it, so `maxDynamicWinners`
+(default 16) limits how many declaring resources one anchor may have
+before the compiler stops specializing it. Past the limit, and always at
+`maxDynamicWinners: 0`, such a site is an interpreted island instead.
+`compileValidator`, `compileList`, `compileEvaluator`, `emitStandalone`,
+and `buildPlan` all take the option.
+
+`explainCompilation` reports how many units compiled and how many fell
+back, lists the resolved sites, and names the anchors that were
+specialized (`splitAnchors`) with the number of units planned as copies
+(`specializedUnits`). A copy's key is its schema location followed by the
+declarer it was planned for, so `unit` and `target` are not always
+locations; `location` and `targetLocation` are.
 
 ```ts
 import assert from "node:assert";
@@ -277,8 +296,57 @@ assert.deepEqual(tree.resolvedDynamicSites, [
     ref: "#node",
     target: "https://example.com/tree#",
     winner: "https://example.com/tree",
+    location: "https://example.com/tree#/properties/children/items",
+    targetLocation: "https://example.com/tree#",
   },
 ]);
+assert.deepEqual(tree.splitAnchors, []);
+
+// Two extensions re-declare the base's anchor, so the site inside `base`
+// has a different target under each. The base is planned once per
+// extension and nothing is interpreted.
+const extendedUri = engine.registerSchema(
+  {
+    $id: "https://example.com/extended",
+    $defs: {
+      base: {
+        $id: "base",
+        $dynamicAnchor: "node",
+        properties: { children: { items: { $dynamicRef: "#node" } } },
+      },
+      named: {
+        $id: "named",
+        $dynamicAnchor: "node",
+        $ref: "base",
+        required: ["name"],
+      },
+      numbered: {
+        $id: "numbered",
+        $dynamicAnchor: "node",
+        $ref: "base",
+        required: ["number"],
+      },
+    },
+    properties: { named: { $ref: "named" }, numbered: { $ref: "numbered" } },
+  },
+  "https://example.com/extended",
+);
+const extended = explainCompilation(buildPlan(engine, extendedUri));
+assert.equal(extended.interpretedUnits, 0);
+assert.deepEqual(extended.splitAnchors, [
+  {
+    kind: "dynamic",
+    anchor: "node",
+    winners: ["https://example.com/named", "https://example.com/numbered"],
+  },
+]);
+assert.ok(extended.specializedUnits > 0);
+
+// With specialization off, the same site is an interpreted island.
+const islanded = explainCompilation(
+  buildPlan(engine, extendedUri, { maxDynamicWinners: 0 }),
+);
+assert.deepEqual(islanded.causes, { dynamic: 1 });
 ```
 
 Islands are a performance characteristic, not a correctness one: the artifact
@@ -311,8 +379,9 @@ const source = emitStandalone(engine, uri);
 assert.ok(source.includes("export default"));
 
 // Standalone emission covers fully static schemas only. This $dynamicRef
-// site resolves differently under `numbers` and `strings`, so it stays an
-// interpreted island and the schema is refused.
+// site resolves differently under `numbers` and `strings`. Specialized (the
+// default), it compiles and the schema emits; with specialization off it
+// is an interpreted island and the schema is refused.
 const dynamicUri = engine.registerSchema(
   {
     $id: "https://example.com/dynamic",
@@ -337,8 +406,9 @@ const dynamicUri = engine.registerSchema(
   },
   "https://example.com/dynamic",
 );
+assert.ok(emitStandalone(engine, dynamicUri).includes("export default"));
 assert.throws(
-  () => emitStandalone(engine, dynamicUri),
+  () => emitStandalone(engine, dynamicUri, { maxDynamicWinners: 0 }),
   StandaloneUnsupportedError,
 );
 ```

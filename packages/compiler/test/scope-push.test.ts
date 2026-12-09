@@ -75,9 +75,11 @@ function engineWithAll() {
 describe("compiled dynamic-scope threading", () => {
   it("islands the unstable site and guards every scope copy on the top entry", () => {
     const engine = engineWithAll();
-    const plan = buildPlan(engine, ROOT);
+    // Specialization would compile the site and leave no scope to thread.
+    const island = { maxDynamicWinners: 0 };
+    const plan = buildPlan(engine, ROOT, island);
     expect(plan.targets.some((t) => t.cause === "dynamic")).toBe(true);
-    const source = compileValidator(engine, ROOT).source;
+    const source = compileValidator(engine, ROOT, island).source;
     const pushes = source.match(/^s = .*$/gm) ?? [];
     expect(pushes.length).toBeGreaterThan(0);
     for (const line of pushes) {
@@ -88,24 +90,30 @@ describe("compiled dynamic-scope threading", () => {
   });
 
   for (const root of [ROOT, EXT, BASE]) {
-    it(`agrees with the interpreter from ${root}`, () => {
-      const engine = engineWithAll();
-      const flag = compileValidator(engine, root);
-      const list = compileList(engine, root, { errorParams: true });
-      for (const instance of INSTANCES) {
-        const expected = engine.evaluate(root, instance, {
-          output: "list",
+    it.each([undefined, 0])(
+      `agrees with the interpreter from ${root} (maxDynamicWinners %s)`,
+      (maxDynamicWinners) => {
+        const engine = engineWithAll();
+        const flag = compileValidator(engine, root, { maxDynamicWinners });
+        const list = compileList(engine, root, {
           errorParams: true,
+          maxDynamicWinners,
         });
-        expect(flag.validate(instance), JSON.stringify(instance)).toBe(
-          expected.valid,
-        );
-        const got = list.evaluateList(instance);
-        expect(got.valid, JSON.stringify(instance)).toBe(expected.valid);
-        expect(got.errors, JSON.stringify(instance)).toEqual(
-          expected.errors ?? [],
-        );
-      }
-    });
+        for (const instance of INSTANCES) {
+          const expected = engine.evaluate(root, instance, {
+            output: "list",
+            errorParams: true,
+          });
+          expect(flag.validate(instance), JSON.stringify(instance)).toBe(
+            expected.valid,
+          );
+          const got = list.evaluateList(instance);
+          expect(got.valid, JSON.stringify(instance)).toBe(expected.valid);
+          expect(got.errors, JSON.stringify(instance)).toEqual(
+            expected.errors ?? [],
+          );
+        }
+      },
+    );
   }
 });

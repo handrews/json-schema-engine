@@ -11,7 +11,12 @@ import { compileEvaluator } from "@json-schema-engine/compiler";
 
 const FORMATS = ["list", "hierarchical", "detailed"] as const;
 
-const CASES: { name: string; schema: JsonValue; instances: JsonValue[] }[] = [
+const CASES: {
+  name: string;
+  schema: JsonValue;
+  instances: JsonValue[];
+  maxDynamicWinners?: number;
+}[] = [
   {
     name: "mixed siblings",
     schema: {
@@ -46,11 +51,17 @@ const CASES: { name: string; schema: JsonValue; instances: JsonValue[] }[] = [
     name: "dynamic island subtrees",
     schema: DYNAMIC_SEEDS.unstableRecursive.schema,
     instances: [{}, { child: { child: {} } }, { child: 5 }],
+    maxDynamicWinners: 0,
+  },
+  {
+    name: "specialized dynamic subtrees",
+    schema: DYNAMIC_SEEDS.unstableRecursive.schema,
+    instances: [{}, { child: { child: {} } }, { child: 5 }],
   },
 ];
 
 describe("relevant-level pruning: compiled ≡ interpreter", () => {
-  for (const { name, schema, instances } of CASES) {
+  for (const { name, schema, instances, maxDynamicWinners } of CASES) {
     for (const annotations of [false, true]) {
       it(`${name}, annotations ${annotations}`, () => {
         const engine = createEngine();
@@ -58,7 +69,10 @@ describe("relevant-level pruning: compiled ≡ interpreter", () => {
           schema,
           `https://prune.example/${name.replace(/\W+/g, "-")}`,
         );
-        const evaluator = compileEvaluator(engine, uri, { annotations });
+        const evaluator = compileEvaluator(engine, uri, {
+          annotations,
+          maxDynamicWinners,
+        });
         for (const instance of instances) {
           for (const output of FORMATS) {
             for (const trace of [false, true]) {

@@ -229,8 +229,9 @@ first slice.
 - **Dynamic islands, cycles, unlowerables, non-schema refs**: exactly
   the current fallback causes. (Since ADR 0004, 2026-09-21, a
   `$dynamicRef` site whose target is the same on every reaching path is
-  resolved at plan time and compiled; only unstable sites and
-  `$recursiveRef` remain dynamic islands.)
+  resolved at plan time and compiled; `$recursiveRef` followed the same
+  day, and since 2026-12-08 a path-dependent site is specialized per
+  declarer, so only an anchor over `maxDynamicWinners` islands.)
 - **Trace-shaped outputs**: hierarchical/verbose/modern LIST documents
   and `trace: true` remain interpreter renderings over `allProductions`
   and the trace tree; nothing here changes them.

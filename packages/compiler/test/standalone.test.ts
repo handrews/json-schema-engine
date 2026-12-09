@@ -239,16 +239,18 @@ describe("emitStandalone (M6.5)", () => {
   });
 
   it("refuses island plans, naming the interpreter as the CSP path", () => {
-    // An unstable $dynamicRef site (two declaring resources around one
-    // shared site) still islands, so the plan has a trampoline target.
+    // A path-dependent $dynamicRef site (two declaring resources around one
+    // shared site) islands when specialization is off, so the plan has a
+    // trampoline target. Specialized, the same schema emits.
     const engine = createEngine();
     const uri = engine.registerSchema(
       DYNAMIC_SEEDS.unstableTwoPaths.schema,
       "https://standalone.example/dyn",
     );
-    expect(() => emitStandalone(engine, uri)).toThrow(
+    expect(() => emitStandalone(engine, uri, { maxDynamicWinners: 0 })).toThrow(
       StandaloneUnsupportedError,
     );
+    expect(emitStandalone(engine, uri)).toContain("export default");
   });
 
   it("emits a working module for a statically resolved $dynamicRef", async () => {

@@ -32,6 +32,13 @@ interface DialectPin {
   flag: Expected;
   /** Absent = list plan must equal the flag plan exactly. */
   list?: Expected;
+  /**
+   * The same census with `maxDynamicWinners: 0`: no anchor is split, so
+   * every path-dependent site islands. Present for the dialects that have
+   * such sites; these are the pins the default plans held before
+   * specialization, unchanged.
+   */
+  unspecialized?: { flag: Expected; list: Expected };
 }
 interface Expected {
   groups: number;
@@ -44,6 +51,10 @@ interface Expected {
   regionUnits?: number;
   /** `$dynamicRef` sites resolved at plan time (ADR 0004); default 0. */
   resolvedDynamicSites?: number;
+  /** Anchors specialized per dynamic context, summed over groups; default 0. */
+  splitAnchors?: number;
+  /** Units planned under a non-empty dynamic context; default 0. */
+  specializedUnits?: number;
 }
 
 // Transcribed from a local run (deterministic — two runs hash-identical).
@@ -56,38 +67,64 @@ interface Expected {
 // tracked consumers islanded by the region fixpoint. The flag pins must not
 // move under a list-only change (their own rows assert that).
 //
-// draft2020-12's one `dynamic` unit is dynamicRef.json's "multiple dynamic
-// paths to the $dynamicRef keyword" (genericList reached from numberList and
-// stringList, which declare different anchors); every other `$dynamicRef`
-// site — the rest of dynamicRef.json, the two `$ref`-to-metaschema groups,
-// unevaluated*'s dynamic cases — resolves statically (ADR 0004), which is
-// also why totalUnits exceeds the pre-ADR count (islanded subtrees are now
-// planned). 2019-09's two `dynamic` units are recursiveRef.json's "multiple
-// dynamic paths" and "dynamic destination" groups (the same two-declarer
-// shape); its other 47 `$recursiveRef` sites — the rest of recursiveRef.json,
-// the 19 sites of the 2019-09 metaschema reached by its two `$ref`-to-
-// metaschema groups, unevaluated*'s recursive cases — resolve statically
-// through the same analysis (ADR 0004's amendment).
+// No `$dynamicRef` or `$recursiveRef` site is interpreted. Most resolve
+// statically (ADR 0004): the rest of dynamicRef.json and recursiveRef.json,
+// the two `$ref`-to-metaschema groups per dialect (19 sites of the 2019-09
+// metaschema among them), unevaluated*'s dynamic cases. The path-dependent
+// ones are specialized: draft2020-12's split anchor is dynamicRef.json's
+// "multiple dynamic paths to the $dynamicRef keyword" (genericList reached
+// from numberList and stringList, which declare different anchors), and
+// 2019-09's two are recursiveRef.json's "multiple dynamic paths" and
+// "dynamic destination" groups (the same two-declarer shape). Each split
+// plans the shared subtree once per declarer, which is the extra units and
+// resolved sites over the `unspecialized` pins. Those rerun the census with
+// `maxDynamicWinners: 0`, where the same three groups island (cause
+// `dynamic`), and hold the numbers the default plans had before
+// specialization: at 0 the planner is the one ADR 0004 described.
 const PINS: Record<string, DialectPin> = {
   "draft2020-12": {
     dir: "draft2020-12",
     flag: {
       groups: 383,
-      totalUnits: 1370,
-      interpretedUnits: 1,
-      causes: { dynamic: 1 },
+      totalUnits: 1375,
+      interpretedUnits: 0,
+      causes: {},
       trackingUnits: 20,
       regionUnits: 50,
-      resolvedDynamicSites: 58,
+      resolvedDynamicSites: 60,
+      splitAnchors: 1,
+      specializedUnits: 10,
     },
     list: {
       groups: 383,
-      totalUnits: 1370,
-      interpretedUnits: 8,
-      causes: { dynamic: 1, unlowerable: 7 },
+      totalUnits: 1375,
+      interpretedUnits: 7,
+      causes: { unlowerable: 7 },
       trackingUnits: 78,
       regionUnits: 66,
-      resolvedDynamicSites: 58,
+      resolvedDynamicSites: 60,
+      splitAnchors: 1,
+      specializedUnits: 10,
+    },
+    unspecialized: {
+      flag: {
+        groups: 383,
+        totalUnits: 1370,
+        interpretedUnits: 1,
+        causes: { dynamic: 1 },
+        trackingUnits: 20,
+        regionUnits: 50,
+        resolvedDynamicSites: 58,
+      },
+      list: {
+        groups: 383,
+        totalUnits: 1370,
+        interpretedUnits: 8,
+        causes: { dynamic: 1, unlowerable: 7 },
+        trackingUnits: 78,
+        regionUnits: 66,
+        resolvedDynamicSites: 58,
+      },
     },
   },
   "draft2019-09": {
@@ -95,21 +132,45 @@ const PINS: Record<string, DialectPin> = {
     defaultDialect: "https://json-schema.org/draft/2019-09/schema",
     flag: {
       groups: 372,
-      totalUnits: 1299,
-      interpretedUnits: 2,
-      causes: { dynamic: 2 },
+      totalUnits: 1303,
+      interpretedUnits: 0,
+      causes: {},
       trackingUnits: 16,
       regionUnits: 43,
-      resolvedDynamicSites: 47,
+      resolvedDynamicSites: 51,
+      splitAnchors: 2,
+      specializedUnits: 12,
     },
     list: {
       groups: 372,
-      totalUnits: 1299,
-      interpretedUnits: 9,
-      causes: { dynamic: 2, unlowerable: 7 },
+      totalUnits: 1303,
+      interpretedUnits: 7,
+      causes: { unlowerable: 7 },
       trackingUnits: 75,
       regionUnits: 62,
-      resolvedDynamicSites: 47,
+      resolvedDynamicSites: 51,
+      splitAnchors: 2,
+      specializedUnits: 12,
+    },
+    unspecialized: {
+      flag: {
+        groups: 372,
+        totalUnits: 1299,
+        interpretedUnits: 2,
+        causes: { dynamic: 2 },
+        trackingUnits: 16,
+        regionUnits: 43,
+        resolvedDynamicSites: 47,
+      },
+      list: {
+        groups: 372,
+        totalUnits: 1299,
+        interpretedUnits: 9,
+        causes: { dynamic: 2, unlowerable: 7 },
+        trackingUnits: 75,
+        regionUnits: 62,
+        resolvedDynamicSites: 47,
+      },
     },
   },
   draft7: {
@@ -137,6 +198,7 @@ const PINS: Record<string, DialectPin> = {
 async function census(
   pin: DialectPin,
   output: "flag" | "list",
+  maxDynamicWinners?: number,
 ): Promise<PlanCensusResult> {
   return runPlanCensus({
     suiteDir: join(SUITE_ROOT, "tests", pin.dir),
@@ -149,7 +211,9 @@ async function census(
             : { defaultDialect: pin.defaultDialect }),
         });
         const loaded = await engine.loadSchema(schema, retrievalUri);
-        return explainCompilation(buildPlan(engine, loaded, { output }));
+        return explainCompilation(
+          buildPlan(engine, loaded, { output, maxDynamicWinners }),
+        );
       } catch {
         return undefined;
       }
@@ -172,6 +236,12 @@ function assertPinned(
   expect(result.resolvedDynamicSites, diagnosis).toBe(
     expected.resolvedDynamicSites ?? 0,
   );
+  expect(result.splitAnchors, `${label}: split anchors`).toBe(
+    expected.splitAnchors ?? 0,
+  );
+  expect(result.specializedUnits, `${label}: specialized units`).toBe(
+    expected.specializedUnits ?? 0,
+  );
   expect(result.trackingUnits, `${label}: tracking units`).toBe(
     expected.trackingUnits ?? 0,
   );
@@ -190,7 +260,17 @@ describe("plan-classification census (exact pins per dialect)", () => {
       it(`${name} list plan matches the pinned census`, async () => {
         assertPinned(await census(pin, "list"), list, `${name}/list`);
       });
-    } else {
+    }
+    if (pin.unspecialized) {
+      const { flag, list } = pin.unspecialized;
+      it(`${name} flag plan without specialization matches the pinned census`, async () => {
+        assertPinned(await census(pin, "flag", 0), flag, `${name}/flag/0`);
+      });
+      it(`${name} list plan without specialization matches the pinned census`, async () => {
+        assertPinned(await census(pin, "list", 0), list, `${name}/list/0`);
+      });
+    }
+    if (!pin.list) {
       it(`${name} list plan equals the flag plan (no unevaluated* to demote)`, async () => {
         const flag = await census(pin, "flag");
         const list = await census(pin, "list");

@@ -26,6 +26,13 @@ export interface PlanCensusSummary {
    * 0004): a count, or the explanation's own list (its length is counted).
    */
   resolvedDynamicSites?: number | readonly unknown[];
+  /**
+   * Anchors whose path-dependent sites were specialized per dynamic
+   * context: a count, or the explanation's own list.
+   */
+  splitAnchors?: number | readonly unknown[];
+  /** Units planned under a non-empty dynamic context. */
+  specializedUnits?: number;
 }
 
 /** Aggregated census over every group of every file in a suite directory. */
@@ -45,6 +52,10 @@ export interface PlanCensusResult {
   regionUnits: number;
   /** `$dynamicRef` sites resolved at plan time and compiled statically (ADR 0004). */
   resolvedDynamicSites: number;
+  /** Anchors specialized per dynamic context, summed over the groups. */
+  splitAnchors: number;
+  /** Units planned under a non-empty dynamic context. */
+  specializedUnits: number;
 }
 
 /**
@@ -71,6 +82,8 @@ export async function runPlanCensus(options: {
     trackingUnits: 0,
     regionUnits: 0,
     resolvedDynamicSites: 0,
+    splitAnchors: 0,
+    specializedUnits: 0,
   };
   const files = readdirSync(options.suiteDir)
     .filter((f) => f.endsWith(".json"))
@@ -98,6 +111,9 @@ export async function runPlanCensus(options: {
       const resolved = summary.resolvedDynamicSites ?? 0;
       result.resolvedDynamicSites +=
         typeof resolved === "number" ? resolved : resolved.length;
+      const split = summary.splitAnchors ?? 0;
+      result.splitAnchors += typeof split === "number" ? split : split.length;
+      result.specializedUnits += summary.specializedUnits ?? 0;
       for (const [cause, count] of Object.entries(summary.causes)) {
         if (count === undefined || count === 0) continue;
         result.causes[cause] = (result.causes[cause] ?? 0) + count;

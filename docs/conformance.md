@@ -310,9 +310,10 @@ the native overflow is converted rather than leaked.
 `packages/compiler/test/depth-parity.test.ts` asserts the same
 `MaxDepthExceededError` at the same `maxDepth` from the interpreter,
 `compileValidator`, `compileList`, and `compileEvaluator` — including through
-an unstable `$dynamicRef` island that trampolines back into the interpreter's
-counter, and through a statically resolved `$dynamicRef` recursion that runs
-on the compiled tier's own counter.
+a path-dependent `$dynamicRef` site, both specialized (the default) and as an
+island that trampolines back into the interpreter's counter
+(`maxDynamicWinners: 0`), and through a statically resolved `$dynamicRef`
+recursion that runs on the compiled tier's own counter.
 Standalone modules, which cannot import that class, reach structural parity
 instead — see [Divergences and limits](#divergences-and-limits).
 
@@ -344,8 +345,8 @@ evaluations.
 
 Compiled artifacts are built with `new Function`, confined to four call sites
 with a repo-wide lint ban elsewhere. `npm run csp:check` emits every
-fully-static suite schema as a standalone module and runs 350 modules over
-1197 verdicts under `node --disallow-code-generation-from-strings`, with the
+fully-static suite schema as a standalone module and runs 351 modules over
+1201 verdicts under `node --disallow-code-generation-from-strings`, with the
 interpreter as the oracle and a corpus of hostile schema-derived strings —
 quote-escapes, template syntax, comment terminators, line separators.
 
@@ -471,6 +472,7 @@ FUZZ_LIST=1 npm run fuzz                  # flat list, error params included
 FUZZ_ANNOTATIONS=1 npm run fuzz           # every annotation unit
 FUZZ_EVALUATOR=1 npm run fuzz             # whole Result, both levels
 FUZZ_CONSERVATIVE=1 npm run fuzz          # optimizations off
+FUZZ_MAX_DYNAMIC_WINNERS=0 npm run fuzz   # specialization off: dynamic islands
 FUZZ_DIALECT=draft7 npm run fuzz          # also draft6, draft2019-09, draft4
 
 npm run bench           # the enforced gate; exits non-zero on failure

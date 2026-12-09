@@ -93,6 +93,59 @@ resource's root. It now goes through the same analysis:
   2019-09 `totalUnits` and the produce-recipe sweep totals rose, exactly as
   2020-12's did under the original decision.
 
+## Amendment (2026-12-08): specialization of path-dependent sites
+
+A site whose target differs by path no longer islands. This supersedes the
+"per-site dispatch" follow-up below, and is the design the Python engine
+adopted on 2026-09-23 (its DESIGN.md D8), ported.
+
+The schema that asked for it is an extensible recursive type: a base
+`tree` declares an anchor and refers to it for its children, and two
+extensions re-declare the anchor and `$ref` the base. The site inside the
+base has one target under each extension, so it islanded, and every nested
+node went through the interpreter.
+
+- **Unit identity.** A unit is a schema location plus a _dynamic context_:
+  for each split anchor, the first declaring resource bound on the path. A
+  unit with an empty context is keyed by its location, as before; otherwise
+  the key is the location followed by `|dynamic:{anchor}={winner}` or
+  `|recursive={winner}` (`|` cannot appear raw in a URI). Copies of a
+  location share one `SchemaRef`, so every emitted location is unchanged.
+- **Splitting.** When settling finds a site with several targets, or one
+  whose decision moved, it splits that site's anchor instead of marking the
+  site unstable, discards the decisions made for the anchor, and plans
+  again. Entering a unit binds each still-unbound split anchor its resource
+  declares; a bound anchor is never overwritten, which is the "outermost
+  declarer wins" rule. A site of a split anchor resolves from its unit's
+  own context, so it is a static edge in every copy.
+- **Every met site is re-derived each round.** A site resolved in an early
+  round must not keep its winner when a later round adds a path with
+  another declarer (the stale-decision case, found by the Python port and
+  carried here as a seed).
+- **In-place cycles and coverage** are keyed on location, not on the unit
+  key, so a copy cannot hide a cycle; static coverage is computed per copy,
+  since what a consumer may assume evaluated differs by declarer.
+- **Bound.** `maxDynamicWinners` (default 16) caps the declaring resources
+  one anchor may have. An anchor over the cap is not split and its sites
+  island as in the original decision. At 0 nothing is split, and the plan
+  is the one this ADR originally described: the census pins that held
+  before this amendment are kept as the cap-0 pins and did not move.
+- **Serializer.** Unchanged. It already keyed functions, tables and inline
+  sets on the unit key and took locations from the unit's ref.
+
+Evidence: the plan census has no `dynamic` island in either dialect
+(2020-12 1 → 0 with one split anchor; 2019-09 2 → 0 with two); the
+extensible tree, in both dialects, agrees with the interpreter on every
+surface including a standalone module; the fuzz seed corpora run at the
+default cap and at 0.
+
+Known limit: a copy carries every anchor bound above it, including anchors
+no site below it reads, so unrelated split anchors multiply copies. Pruning
+the context to the anchors a subtree reads is backlog E15.
+
+`PlannedUnit.key` and the keys an explanation reports are no longer always
+locations, which is a breaking change to the plan's public shape.
+
 ## Alternatives
 
 - **Island re-entry** (E4 as originally framed): let interpreted code call
@@ -165,5 +218,6 @@ is at zero divergence. Public additions only: `SubschemaApplication.resolution`,
   Delivered 2026-09-21 (see the note's "Delivered" section): interpreter
   flag rows 3.6–5.9× faster than at this decision, compiled rows unchanged.
 - Per-site dispatch for unstable sites if a real schema needs it.
+  Superseded 2026-12-08 by specialization (the amendment above).
 - Re-run `bench/external` against ata-validator and json-schema-library
   and refresh the comparison document's `oas-document` rows.

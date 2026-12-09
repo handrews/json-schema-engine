@@ -1029,9 +1029,22 @@ describe("Leg 7 — curated ordering across every option set", () => {
   });
 
   runCurated({
-    name: "$dynamicRef island (unstable site)",
+    name: "$dynamicRef island (path-dependent site, specialization off)",
     schema: DYNAMIC_SEEDS.unstableRecursive.schema,
     instances: DYNAMIC_SEEDS.unstableRecursive.tests.map((t) => t.data),
+    compileOptions: { ...RELEVANT_COMPILE, maxDynamicWinners: 0 },
+  });
+
+  runCurated({
+    name: "$dynamicRef specialized per declarer (path-dependent site)",
+    schema: DYNAMIC_SEEDS.unstableRecursive.schema,
+    instances: DYNAMIC_SEEDS.unstableRecursive.tests.map((t) => t.data),
+  });
+
+  runCurated({
+    name: "$dynamicRef specialized: extensible tree",
+    schema: DYNAMIC_SEEDS.extensibleTree.schema,
+    instances: DYNAMIC_SEEDS.extensibleTree.tests.map((t) => t.data),
   });
 
   runCurated({

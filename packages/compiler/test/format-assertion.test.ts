@@ -56,29 +56,35 @@ interface CensusPin {
   trackingUnits: number;
   regionUnits: number;
   resolvedDynamicSites: number;
+  splitAnchors: number;
+  specializedUnits: number;
 }
 
 const CENSUS: Record<"flag" | "list", CensusPin> = {
   flag: {
     groups: 383,
-    totalUnits: 1370,
-    interpretedUnits: 1,
-    causes: { dynamic: 1 },
+    totalUnits: 1375,
+    interpretedUnits: 0,
+    causes: {},
     trackingUnits: 20,
     regionUnits: 50,
-    resolvedDynamicSites: 58,
+    resolvedDynamicSites: 60,
+    splitAnchors: 1,
+    specializedUnits: 10,
   },
   // The 7 unlowerable units are the nested tracked consumers the region
   // fixpoint islands (plan-census.test.ts documents them); none is format-
   // caused, which the deep-equal against the plain plan asserts directly.
   list: {
     groups: 383,
-    totalUnits: 1370,
-    interpretedUnits: 8,
-    causes: { dynamic: 1, unlowerable: 7 },
+    totalUnits: 1375,
+    interpretedUnits: 7,
+    causes: { unlowerable: 7 },
     trackingUnits: 78,
     regionUnits: 66,
-    resolvedDynamicSites: 58,
+    resolvedDynamicSites: 60,
+    splitAnchors: 1,
+    specializedUnits: 10,
   },
 };
 
@@ -111,6 +117,8 @@ async function census(
     trackingUnits: r.trackingUnits,
     regionUnits: r.regionUnits,
     resolvedDynamicSites: r.resolvedDynamicSites,
+    splitAnchors: r.splitAnchors,
+    specializedUnits: r.specializedUnits,
   };
 }
 

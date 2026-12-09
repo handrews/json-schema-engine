@@ -795,18 +795,22 @@ export function instancePool(
 /**
  * Suite-shaped seed groups for `$dynamicRef` resolution (ADR 0004). The
  * compiler resolves a site at plan time when every path that can reach it
- * yields the same target, and islands it otherwise; `classification` says
- * which the planner must choose for the group's sites. The differential
- * legs append these like {@link CONSUMER_SEED_GROUPS}, so both the static
- * path (resolved targets, including recursion through them) and the island
- * path (unstable sites through the trampoline) stay under fuzz pressure.
+ * yields the same target (`"static"`). A site whose target depends on the
+ * path is `"specialized"`: under the default `maxDynamicWinners` the planner
+ * splits its anchor and plans the units below each declarer once per
+ * declarer, so nothing is interpreted, and at `maxDynamicWinners: 0` the
+ * site islands, as it did before specialization. The differential legs
+ * append these like {@link CONSUMER_SEED_GROUPS} and run the specialized
+ * ones at both settings, so the static path (resolved targets, including
+ * recursion through them), the copies, and the island path (unstable sites
+ * through the trampoline) all stay under fuzz pressure.
  */
 export interface DynamicSeedGroup {
   description: string;
   schema: JsonValue;
   tests: { description: string; data: JsonValue; valid: boolean }[];
-  /** what the planner must do with every dynamic-scope site in the group */
-  classification: "static" | "island";
+  /** what the planner must do with the group's dynamic-scope sites */
+  classification: "static" | "specialized";
 }
 
 const DYNAMIC_DIALECT = "https://json-schema.org/draft/2020-12/schema";
@@ -938,7 +942,7 @@ export const DYNAMIC_SEEDS = {
   unstableTwoPaths: {
     description:
       "$dynamicRef: same site under two scopes, different resolutions",
-    classification: "island",
+    classification: "specialized",
     schema: {
       $schema: DYNAMIC_DIALECT,
       $id: "https://dyn.example/unstable-two-paths",
@@ -992,7 +996,7 @@ export const DYNAMIC_SEEDS = {
   /** two declarers around a shared recursive resource: an island that recurses */
   unstableRecursive: {
     description: "$dynamicRef: unstable site recursing through the trampoline",
-    classification: "island",
+    classification: "specialized",
     schema: {
       $schema: DYNAMIC_DIALECT,
       $id: "https://dyn.example/unstable-recursive",
@@ -1048,6 +1052,139 @@ export const DYNAMIC_SEEDS = {
         data: { child: { child: "x" } },
         valid: false,
       },
+    ],
+  },
+  /**
+   * the extensible recursive type: a base `tree` re-declared by two
+   * extensions that each close their properties, so every node below the
+   * first must rebind to the extension the path entered
+   */
+  extensibleTree: {
+    description: "$dynamicRef: extensible tree re-declared by two extensions",
+    classification: "specialized",
+    schema: {
+      $schema: DYNAMIC_DIALECT,
+      $id: "https://dyn.example/extensible/root",
+      $defs: {
+        tree: {
+          $id: "tree",
+          $dynamicAnchor: "tree",
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            children: { type: "array", items: { $dynamicRef: "#tree" } },
+          },
+        },
+        taxonomyTree: {
+          $id: "taxonomyTree",
+          $dynamicAnchor: "tree",
+          $ref: "tree",
+          properties: { rank: { type: "string" } },
+          required: ["rank"],
+          unevaluatedProperties: false,
+        },
+        phylogenyTree: {
+          $id: "phylogenyTree",
+          $dynamicAnchor: "tree",
+          $ref: "tree",
+          properties: { support: { type: "number" } },
+          unevaluatedProperties: false,
+        },
+      },
+      properties: {
+        taxonomy: { $ref: "taxonomyTree" },
+        phylogeny: { $ref: "phylogenyTree" },
+      },
+    },
+    tests: [
+      {
+        description: "taxonomy nodes rebind to taxonomyTree at every depth",
+        data: {
+          taxonomy: {
+            rank: "Class",
+            children: [
+              { rank: "Order", children: [{ rank: "Family", name: "f" }] },
+            ],
+          },
+        },
+        valid: true,
+      },
+      {
+        description: "a nested taxonomy node still requires rank",
+        data: { taxonomy: { rank: "Class", children: [{ name: "x" }] } },
+        valid: false,
+      },
+      {
+        description: "a nested taxonomy node is closed to the other extension",
+        data: {
+          taxonomy: {
+            rank: "Class",
+            children: [{ rank: "Order", support: 1 }],
+          },
+        },
+        valid: false,
+      },
+      {
+        description: "phylogeny nodes rebind to phylogenyTree at every depth",
+        data: {
+          phylogeny: {
+            support: 0.9,
+            children: [{ support: 0.5, children: [{ name: "leaf" }] }],
+          },
+        },
+        valid: true,
+      },
+      {
+        description: "a nested phylogeny node is closed to rank",
+        data: { phylogeny: { children: [{ rank: "Order" }] } },
+        valid: false,
+      },
+      {
+        description: "a nested phylogeny node types support",
+        data: { phylogeny: { children: [{ support: "high" }] } },
+        valid: false,
+      },
+      {
+        description: "both extensions in one instance",
+        data: { taxonomy: { rank: "Class" }, phylogeny: { children: [] } },
+        valid: true,
+      },
+    ],
+  },
+  /**
+   * a site resolved in an early planning round gains a second winner only
+   * once `b`'s target is planned: `r2#/$defs/y` reaches `r1#/$defs/u` with
+   * `r2` already in scope, so the plan must re-derive the decision
+   */
+  staleDecision: {
+    description: "$dynamicRef: a later round adds a second winner to a site",
+    classification: "specialized",
+    schema: {
+      $schema: DYNAMIC_DIALECT,
+      $id: "https://dyn.example/stale/root",
+      $defs: {
+        r1: {
+          $id: "r1",
+          $defs: {
+            u: { $dynamicRef: "#x" },
+            x: { $dynamicAnchor: "x", type: "number" },
+          },
+        },
+        r2: {
+          $id: "r2",
+          $defs: {
+            y: { $dynamicAnchor: "y", $ref: "r1#/$defs/u" },
+            x: { $dynamicAnchor: "x", type: "string" },
+          },
+        },
+      },
+      properties: { a: { $ref: "r1#/$defs/u" }, b: { $dynamicRef: "r2#y" } },
+    },
+    tests: [
+      { description: "b rebinds x to r2", data: { b: "s" }, valid: true },
+      { description: "b rejects r1's type", data: { b: 1 }, valid: false },
+      { description: "a keeps r1's x", data: { a: 1 }, valid: true },
+      { description: "a rejects r2's type", data: { a: "s" }, valid: false },
     ],
   },
 } as const satisfies Record<string, DynamicSeedGroup>;
@@ -1417,7 +1554,7 @@ export const RECURSIVE_SEEDS = {
   unstableTwoPaths: {
     description:
       "$recursiveRef: same site under two scopes, different resolutions",
-    classification: "island",
+    classification: "specialized",
     schema: {
       $schema: RECURSIVE_DIALECT,
       $id: "https://rec.example/unstable-two-paths",
@@ -1473,7 +1610,7 @@ export const RECURSIVE_SEEDS = {
   /** two declarers around a shared recursive resource, chosen by anyOf */
   unstableRecursive: {
     description: "$recursiveRef: shared recursive resource under two declarers",
-    classification: "island",
+    classification: "specialized",
     schema: {
       $schema: RECURSIVE_DIALECT,
       $id: "https://rec.example/unstable-recursive",
@@ -1518,6 +1655,103 @@ export const RECURSIVE_SEEDS = {
         valid: false,
       },
       { description: "empty list", data: { list: [] }, valid: true },
+    ],
+  },
+  /**
+   * the extensible recursive type: a base `tree` re-declared by two
+   * extensions that each close their properties, so every node below the
+   * first must rebind to the extension the path entered
+   */
+  extensibleTree: {
+    description: "$recursiveRef: extensible tree re-declared by two extensions",
+    classification: "specialized",
+    schema: {
+      $schema: RECURSIVE_DIALECT,
+      $id: "https://rec.example/extensible/root",
+      $defs: {
+        tree: {
+          $id: "tree",
+          $recursiveAnchor: true,
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            children: { type: "array", items: { $recursiveRef: "#" } },
+          },
+        },
+        taxonomyTree: {
+          $id: "taxonomyTree",
+          $recursiveAnchor: true,
+          $ref: "tree",
+          properties: { rank: { type: "string" } },
+          required: ["rank"],
+          unevaluatedProperties: false,
+        },
+        phylogenyTree: {
+          $id: "phylogenyTree",
+          $recursiveAnchor: true,
+          $ref: "tree",
+          properties: { support: { type: "number" } },
+          unevaluatedProperties: false,
+        },
+      },
+      properties: {
+        taxonomy: { $ref: "taxonomyTree" },
+        phylogeny: { $ref: "phylogenyTree" },
+      },
+    },
+    tests: [
+      {
+        description: "taxonomy nodes rebind to taxonomyTree at every depth",
+        data: {
+          taxonomy: {
+            rank: "Class",
+            children: [
+              { rank: "Order", children: [{ rank: "Family", name: "f" }] },
+            ],
+          },
+        },
+        valid: true,
+      },
+      {
+        description: "a nested taxonomy node still requires rank",
+        data: { taxonomy: { rank: "Class", children: [{ name: "x" }] } },
+        valid: false,
+      },
+      {
+        description: "a nested taxonomy node is closed to the other extension",
+        data: {
+          taxonomy: {
+            rank: "Class",
+            children: [{ rank: "Order", support: 1 }],
+          },
+        },
+        valid: false,
+      },
+      {
+        description: "phylogeny nodes rebind to phylogenyTree at every depth",
+        data: {
+          phylogeny: {
+            support: 0.9,
+            children: [{ support: 0.5, children: [{ name: "leaf" }] }],
+          },
+        },
+        valid: true,
+      },
+      {
+        description: "a nested phylogeny node is closed to rank",
+        data: { phylogeny: { children: [{ rank: "Order" }] } },
+        valid: false,
+      },
+      {
+        description: "a nested phylogeny node types support",
+        data: { phylogeny: { children: [{ support: "high" }] } },
+        valid: false,
+      },
+      {
+        description: "both extensions in one instance",
+        data: { taxonomy: { rank: "Class" }, phylogeny: { children: [] } },
+        valid: true,
+      },
     ],
   },
 } as const satisfies Record<string, DynamicSeedGroup>;

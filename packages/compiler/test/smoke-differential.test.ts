@@ -149,6 +149,8 @@ describe("compiled ≡ interpreted (M6.2 smoke differential)", () => {
         ref: "#node",
         target: "https://smoke.example/dyn-tree#",
         winner: "https://smoke.example/dyn-tree",
+        location: "https://smoke.example/dyn-tree#/properties/children/items",
+        targetLocation: "https://smoke.example/dyn-tree#",
       },
     ]);
     const ok = { data: 1, children: [{ data: 2, children: [] }] };
@@ -159,14 +161,16 @@ describe("compiled ≡ interpreted (M6.2 smoke differential)", () => {
     expect(validate(bad)).toBe(false);
   });
 
-  it("classifies an unstable $dynamicRef site as an island and still agrees", () => {
+  it("classifies a path-dependent $dynamicRef site as an island without specialization and still agrees", () => {
     const engine = createEngine();
     const group = DYNAMIC_SEEDS.unstableTwoPaths;
     const uri = engine.registerSchema(
       group.schema,
       "https://smoke.example/unstable",
     );
-    const { plan, validate } = compileValidator(engine, uri);
+    const { plan, validate } = compileValidator(engine, uri, {
+      maxDynamicWinners: 0,
+    });
     expect(plan.targets.length).toBeGreaterThan(0);
     for (const t of group.tests) {
       expect(validate(t.data), t.description).toBe(t.valid);

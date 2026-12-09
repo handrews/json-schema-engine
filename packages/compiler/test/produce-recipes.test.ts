@@ -614,14 +614,17 @@ const SWEEP: Record<string, SweepPin> = {
     dir: "draft2020-12",
     // 2113: a rejecting `items` communicates no coverage (Appendix D), so
     // unevaluatedItems.json#6 applies its subschema to three more positions.
-    pairs: 2300,
+    // 2304: dynamicRef.json's path-dependent group is specialized, so its
+    // shared subtree is static units (one copy per declarer), not an island.
+    pairs: 2304,
     productions: 858,
     skippedTracked: 40,
   },
   "draft2019-09": {
     dir: "draft2019-09",
     defaultDialect: DIALECT_2019_09,
-    pairs: 2262,
+    // 2264: recursiveRef.json's two path-dependent groups, likewise.
+    pairs: 2264,
     productions: 802,
     skippedTracked: 32,
   },

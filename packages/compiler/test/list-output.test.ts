@@ -113,13 +113,13 @@ describe("compiled list output ≡ interpreter (full local suite)", () => {
   });
 
   it("islands report errors through the list trampoline with full prefixes", () => {
-    // An unstable $dynamicRef site (ADR 0004) is what still islands.
+    // A path-dependent $dynamicRef site islands when specialization is off.
     const engine = createEngine();
     const uri = engine.registerSchema(
       DYNAMIC_SEEDS.unstableRecursive.schema,
       "https://list.example/dyn",
     );
-    const artifact = compileList(engine, uri);
+    const artifact = compileList(engine, uri, { maxDynamicWinners: 0 });
     expect(artifact.plan.targets.length).toBeGreaterThan(0);
     const bad = { child: { child: "not-an-object" } } as JsonValue;
     const expected = engine.evaluate(uri, bad, { output: "list" });
@@ -134,7 +134,10 @@ describe("compiled list output ≡ interpreter (full local suite)", () => {
       DYNAMIC_SEEDS.unstableRecursive.schema,
       "https://list.example/dynp",
     );
-    const artifact = compileList(engine, uri, { errorParams: true });
+    const artifact = compileList(engine, uri, {
+      errorParams: true,
+      maxDynamicWinners: 0,
+    });
     expect(artifact.plan.targets.length).toBeGreaterThan(0);
     const bad = { child: { child: "not-an-object" } } as JsonValue;
     const expected = engine.evaluate(uri, bad, {
