@@ -6,6 +6,8 @@ errors they raise may change between releases.
 
 ## [Unreleased]
 
+## [0.0.7] - 2026-12-09
+
 ### Added
 
 - **Path-dependent `$dynamicRef` and `$recursiveRef` sites compile.** A
