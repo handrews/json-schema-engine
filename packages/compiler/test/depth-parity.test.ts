@@ -123,12 +123,16 @@ describe("$dynamicRef resolved statically: the compiled tier's own depth budget"
   });
 });
 
-describe("$dynamicRef island: shared depth budget through the frag trampoline", () => {
-  // An UNSTABLE site (two declaring resources around a shared recursive one)
-  // still islands, so nested instances recurse through the interpreter's
-  // evaluateFragment depth counter (runtime.ts's frag/fragList), not the
-  // compiled tier's own.
+describe("path-dependent $dynamicRef: one depth budget, islanded or specialized", () => {
+  // A path-dependent site (two declaring resources around a shared
+  // recursive one) islands when specialization is off, so nested instances
+  // recurse through the interpreter's evaluateFragment depth counter
+  // (runtime.ts's frag/fragList), not the compiled tier's own. Specialized
+  // (the default), the same recursion runs through the copies' own
+  // counters. The budget is the same either way.
+  const CAPS = [0, undefined];
   const SCHEMA = DYNAMIC_SEEDS.unstableRecursive.schema;
+  const ISLAND = { maxDynamicWinners: 0 };
 
   it("plans a non-empty island (an unstable $dynamicRef site is interpreted)", () => {
     const engine = createEngine({ maxDepth: 20 });
@@ -136,53 +140,73 @@ describe("$dynamicRef island: shared depth budget through the frag trampoline", 
       SCHEMA,
       "https://depth.example/island-plan",
     );
-    const plan = buildPlan(engine, uri);
+    const plan = buildPlan(engine, uri, ISLAND);
     expect(plan.targets.length).toBeGreaterThan(0);
     const child = plan.targets.find((t) => t.cause === "dynamic");
     expect(child).toBeDefined();
+    expect(buildPlan(engine, uri).targets).toHaveLength(0);
   });
 
-  it("a small budget is exhausted through the fragment trampoline: flag surfaces", () => {
-    const engine = createEngine({ maxDepth: 20 });
-    const uri = engine.registerSchema(
-      SCHEMA,
-      "https://depth.example/island-flag",
-    );
-    let deep: JsonValue = {};
-    for (let i = 0; i < 40; i++) deep = { child: deep };
+  it.each(CAPS)(
+    "a small budget is exhausted on the flag surfaces (maxDynamicWinners %s)",
+    (maxDynamicWinners) => {
+      const engine = createEngine({ maxDepth: 20 });
+      const uri = engine.registerSchema(
+        SCHEMA,
+        "https://depth.example/island-flag",
+      );
+      let deep: JsonValue = {};
+      for (let i = 0; i < 40; i++) deep = { child: deep };
 
-    expect(() => engine.evaluate(uri, deep)).toThrow(MaxDepthExceededError);
+      expect(() => engine.evaluate(uri, deep)).toThrow(MaxDepthExceededError);
 
-    const flag = compileValidator(engine, uri, { maxDepth: 20 });
-    expect(() => flag.validate(deep)).toThrow(MaxDepthExceededError);
+      const flag = compileValidator(engine, uri, {
+        maxDepth: 20,
+        maxDynamicWinners,
+      });
+      expect(() => flag.validate(deep)).toThrow(MaxDepthExceededError);
+      expect(flag.validate({ child: { child: {} } })).toBe(true);
 
-    const evaluator = compileEvaluator(engine, uri, { maxDepth: 20 });
-    expect(() =>
-      evaluator.evaluate(deep, { output: "hierarchical", trace: true }),
-    ).toThrow(MaxDepthExceededError);
-  });
+      const evaluator = compileEvaluator(engine, uri, {
+        maxDepth: 20,
+        maxDynamicWinners,
+      });
+      expect(() =>
+        evaluator.evaluate(deep, { output: "hierarchical", trace: true }),
+      ).toThrow(MaxDepthExceededError);
+    },
+  );
 
-  it("a small budget is exhausted through the fragment trampoline: list surfaces", () => {
-    const engine = createEngine({ maxDepth: 20 });
-    const uri = engine.registerSchema(
-      SCHEMA,
-      "https://depth.example/island-list",
-    );
-    let deep: JsonValue = {};
-    for (let i = 0; i < 40; i++) deep = { child: deep };
+  it.each(CAPS)(
+    "a small budget is exhausted on the list surfaces (maxDynamicWinners %s)",
+    (maxDynamicWinners) => {
+      const engine = createEngine({ maxDepth: 20 });
+      const uri = engine.registerSchema(
+        SCHEMA,
+        "https://depth.example/island-list",
+      );
+      let deep: JsonValue = {};
+      for (let i = 0; i < 40; i++) deep = { child: deep };
 
-    expect(() => engine.evaluate(uri, deep, { output: "list" })).toThrow(
-      MaxDepthExceededError,
-    );
+      expect(() => engine.evaluate(uri, deep, { output: "list" })).toThrow(
+        MaxDepthExceededError,
+      );
 
-    const list = compileList(engine, uri, { maxDepth: 20 });
-    expect(() => list.evaluateList(deep)).toThrow(MaxDepthExceededError);
+      const list = compileList(engine, uri, {
+        maxDepth: 20,
+        maxDynamicWinners,
+      });
+      expect(() => list.evaluateList(deep)).toThrow(MaxDepthExceededError);
 
-    const evaluator = compileEvaluator(engine, uri, { maxDepth: 20 });
-    expect(() =>
-      evaluator.evaluate(deep, { output: "hierarchical", trace: true }),
-    ).toThrow(MaxDepthExceededError);
-  });
+      const evaluator = compileEvaluator(engine, uri, {
+        maxDepth: 20,
+        maxDynamicWinners,
+      });
+      expect(() =>
+        evaluator.evaluate(deep, { output: "hierarchical", trace: true }),
+      ).toThrow(MaxDepthExceededError);
+    },
+  );
 });
 
 describe("standalone modules: structural depth parity", () => {

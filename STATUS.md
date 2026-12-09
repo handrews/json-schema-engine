@@ -131,6 +131,13 @@ or milestone:
   from 45 µs to 4.0 µs per document (45k → 250k ops/s); the 2020-12
   plan census goes from 59 dynamic islands to 1, with 58 sites resolved;
   the CSP check emits 350 modules (was 332).
+- **Specialized `$dynamicRef` / `$recursiveRef` sites** (E14, ADR 0004's
+  second amendment, 2026-12-08): a site whose target differs by path is
+  compiled as one copy of the shared units per declaring resource instead
+  of an interpreted island, bounded by `maxDynamicWinners` (default 16;
+  `0` restores islanding). The plan census has no dynamic island in
+  2020-12 or 2019-09 (was 1 and 2), and the CSP check emits 351 modules.
+  Ported from the Python engine.
 - **Polymorphic record shapes** (E12, 2026-09-07): over a wide
   `properties` schema, records whose field sets differ used to put
   compiled flag mode and AJV alike at interpreter speed, the plain-data

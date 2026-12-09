@@ -4,15 +4,22 @@
 // suite/differential/fuzz gate — only a census over these summaries
 // notices. The summarizer is pure read-only projection of plan data.
 
-import type { CompilationPlan, FallbackCause } from "./plan.js";
+import { schemaLocation, type SchemaRef } from "@json-schema-engine/core";
+import type { CompilationPlan, FallbackCause, SplitAnchor } from "./plan.js";
+
+const locationOf = (ref: SchemaRef): string =>
+  schemaLocation(ref.baseUri, ref.pointer);
 
 /** One `$dynamicRef` or `$recursiveRef` site the planner resolved statically (ADR 0004). */
 export interface ResolvedDynamicSite {
-  /** canonical key of the unit holding the keyword */
+  /**
+   * key of the unit holding the keyword: its location, plus its dynamic
+   * context when the plan specialized it (`PlannedUnit.key`)
+   */
   unit: string;
   keyword: string;
   ref: string;
-  /** canonical key of the resolved target */
+  /** key of the resolved target unit */
   target: string;
   /**
    * the resource whose `$dynamicAnchor` (or root `$recursiveAnchor`) wins on
@@ -20,6 +27,10 @@ export interface ResolvedDynamicSite {
    * (`DynamicResolution.winner`)
    */
   winner: string | null;
+  /** schema location of the unit holding the keyword; copies of a unit share it */
+  location: string;
+  /** schema location of the resolved target */
+  targetLocation: string;
 }
 
 /** Aggregate view of one {@link CompilationPlan}'s unit classification. */
@@ -31,9 +42,10 @@ export interface CompilationExplanation {
   /** Interpreted-unit count per fallback cause; absent cause = zero. */
   causes: Partial<Record<FallbackCause, number>>;
   /**
-   * Canonical `baseUri#pointer` keys of the interpreted units — for
-   * diagnosis when a census count assertion fails, not for pinning (key
-   * lists churn on suite reorganization without adding regression signal).
+   * Keys of the interpreted units (`PlannedUnit.key`: the schema location,
+   * plus a dynamic-context suffix for a specialized unit) — for diagnosis
+   * when a census count assertion fails, not for pinning (key lists churn
+   * on suite reorganization without adding regression signal).
    */
   interpretedKeys: string[];
   /** Units whose apply paths can reach an interpreted unit. */
@@ -51,6 +63,14 @@ export interface CompilationExplanation {
    * Sorted by unit key, then keyword, then reference.
    */
   resolvedDynamicSites: ResolvedDynamicSite[];
+  /**
+   * Anchors whose path-dependent sites the plan specialized: the units
+   * below each declaring resource were planned once per declarer
+   * (`CompilationPlan.splitAnchors`).
+   */
+  splitAnchors: SplitAnchor[];
+  /** Units planned under a non-empty dynamic context. */
+  specializedUnits: number;
 }
 
 /** Summarizes a plan's classification for census gates and diagnostics. */
@@ -63,6 +83,7 @@ export function explainCompilation(
   let reachesInterpretedCount = 0;
   let trackingUnits = 0;
   let regionUnits = 0;
+  let specializedUnits = 0;
   const resolvedDynamicSites: ResolvedDynamicSite[] = [];
   for (const unit of plan.units.values()) {
     if (unit.kind === "static") {
@@ -75,6 +96,8 @@ export function explainCompilation(
           ref: edge.app.ref ?? "",
           target: edge.targetKey,
           winner: edge.dynamic.winner,
+          location: locationOf(unit.ref),
+          targetLocation: locationOf(plan.units.get(edge.targetKey)!.ref),
         });
       }
     } else {
@@ -86,6 +109,7 @@ export function explainCompilation(
     if (unit.reachesInterpreted) reachesInterpretedCount++;
     if (unit.tracking) trackingUnits++;
     if (unit.inRegion) regionUnits++;
+    if (unit.context.length > 0) specializedUnits++;
   }
   interpretedKeys.sort();
   resolvedDynamicSites.sort(
@@ -104,5 +128,7 @@ export function explainCompilation(
     trackingUnits,
     regionUnits,
     resolvedDynamicSites,
+    splitAnchors: plan.splitAnchors,
+    specializedUnits,
   };
 }

@@ -457,6 +457,7 @@ interface CuratedCase {
   name: string;
   schema: JsonValue;
   instances: JsonValue[];
+  maxDynamicWinners?: number;
 }
 
 const CURATED: CuratedCase[] = [
@@ -513,7 +514,13 @@ const CURATED: CuratedCase[] = [
     instances: [{ a: 1 }, {}, 7, [3]],
   },
   {
-    name: "$dynamicRef island (unstable site)",
+    name: "$dynamicRef island (path-dependent site, specialization off)",
+    schema: DYNAMIC_SEEDS.unstableRecursive.schema,
+    instances: DYNAMIC_SEEDS.unstableRecursive.tests.map((t) => t.data),
+    maxDynamicWinners: 0,
+  },
+  {
+    name: "$dynamicRef specialized per declarer (path-dependent site)",
     schema: DYNAMIC_SEEDS.unstableRecursive.schema,
     instances: DYNAMIC_SEEDS.unstableRecursive.tests.map((t) => t.data),
   },
@@ -584,6 +591,7 @@ describe("Leg 3 — retention matrix, compiled ≡ interpreter on both surfaces"
         const artifact = compileList(engine, uri, {
           annotations: r.retention ?? true,
           errorParams: true,
+          maxDynamicWinners: c.maxDynamicWinners,
         });
         for (const instance of c.instances) {
           const ctx = `${c.name} / ${r.name} / ${JSON.stringify(instance)}`;

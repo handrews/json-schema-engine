@@ -108,8 +108,10 @@ describe("artifacts bind to a registry snapshot", () => {
   });
 
   it("an unstable $dynamicRef island binds to the snapshot too", () => {
-    // Two declaring resources around a shared site: the site islands and
-    // resolves at evaluation time, against the artifact's frozen view.
+    // Two declaring resources around a shared site: with specialization
+    // off the site islands and resolves at evaluation time, against the
+    // artifact's frozen view. (Specialized, it resolves at compile time,
+    // which the same assertions hold for.)
     const engine = createEngine();
     engine.registerSchema(
       {
@@ -144,8 +146,12 @@ describe("artifacts bind to a registry snapshot", () => {
       },
       "https://snap.example/root3",
     );
-    const flag = compileValidator(engine, uri);
+    const flag = compileValidator(engine, uri, { maxDynamicWinners: 0 });
     expect(flag.plan.targets.length).toBeGreaterThan(0);
+    const specialized = compileValidator(engine, uri);
+    expect(specialized.plan.targets).toHaveLength(0);
+    expect(specialized.validate(["s"])).toBe(true);
+    expect(specialized.validate([1])).toBe(false);
     expect(flag.validate(["s"])).toBe(true);
     expect(flag.validate([1])).toBe(false);
     engine.unregisterSchema("https://snap.example/n-a");
@@ -159,6 +165,8 @@ describe("artifacts bind to a registry snapshot", () => {
     );
     expect(flag.validate(["s"])).toBe(true);
     expect(flag.validate([1])).toBe(false);
+    expect(specialized.validate(["s"])).toBe(true);
+    expect(specialized.validate([1])).toBe(false);
     const flag2 = compileValidator(engine, uri);
     expect(flag2.validate(["s"])).toBe(false);
     expect(flag2.validate([1])).toBe(true);

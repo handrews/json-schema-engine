@@ -96,7 +96,10 @@ describe('2019-09: $recursiveRef island (cause "dynamic")', () => {
   // 0004, amended for $recursiveRef). This pin is the unstable shape — the
   // suite's "multiple dynamic paths": the site inside `generic` is reached
   // under `numbers` and under `strings`, whose roots both declare the
-  // anchor, so the trampoline stays covered for the legacy dialect.
+  // anchor. Specialization would compile it (one copy of `generic` per
+  // declarer), so these tests turn it off: the trampoline stays covered
+  // for the legacy dialect.
+  const ISLAND = { maxDynamicWinners: 0 };
   const SCHEMA = {
     $id: "https://legacy-islands.example/recursive",
     if: { properties: { kind: { const: "numbers" } }, required: ["kind"] },
@@ -132,7 +135,7 @@ describe('2019-09: $recursiveRef island (cause "dynamic")', () => {
       SCHEMA,
       "https://legacy-islands.example/recursive-plan",
     );
-    const plan = buildPlan(engine, uri);
+    const plan = buildPlan(engine, uri, ISLAND);
     const summary = explainCompilation(plan);
     expect(summary.causes.dynamic).toBe(1);
     expect(summary.resolvedDynamicSites).toHaveLength(0);
@@ -157,6 +160,8 @@ describe('2019-09: $recursiveRef island (cause "dynamic")', () => {
         ref: "#",
         target: `${uri}#`,
         winner: uri,
+        location: `${uri}#/properties/child`,
+        targetLocation: `${uri}#`,
       },
     ]);
     const flag = compileValidator(engine, uri);

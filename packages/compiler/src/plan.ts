@@ -18,7 +18,10 @@ import {
 
 /** Why a unit is interpreted rather than compiled. */
 export type FallbackCause =
-  | "dynamic" // $dynamicRef-class keyword present
+  // a dynamic-reference site the plan cannot resolve: its anchor binds more
+  // declarers than `maxDynamicWinners` lets it specialize, or the keyword
+  // declares no `resolution` fact
+  | "dynamic"
   | "unlowerable" // a keyword without lower(), or unevaluated* without static coverage
   | "cycle" // participates in a possible in-place cycle
   | "nonSchema"; // ref-into-data; the interpreter's D19 backstop reports it
@@ -50,6 +53,41 @@ export interface DynamicResolution {
   winner: string | null;
 }
 
+/** Which rebinding a site performs: `$dynamicRef` (by anchor name) or 2019-09 `$recursiveRef`. */
+export type AnchorKind = "dynamic" | "recursive";
+
+/**
+ * One split anchor bound on the way to a unit: the first resource on the
+ * path that declares it. For `kind: "recursive"` the anchor is the sentinel
+ * `"$recursiveAnchor"` (the 2019-09 rebinding has no name).
+ */
+export interface DynamicBinding {
+  kind: AnchorKind;
+  anchor: string;
+  winner: string;
+}
+
+/**
+ * A unit's dynamic context: one {@link DynamicBinding} per split anchor
+ * already bound on the path, sorted by kind then anchor. Empty when the
+ * plan split nothing, and for units above every declaring resource.
+ */
+export type DynamicContext = readonly DynamicBinding[];
+
+/**
+ * An anchor the plan specialized: its sites resolve from each unit's
+ * {@link DynamicContext}, and `winners` are the declaring resources some
+ * unit bound, sorted.
+ */
+export interface SplitAnchor {
+  kind: AnchorKind;
+  anchor: string;
+  winners: string[];
+}
+
+/** Declaring resources a split anchor may bind before it is capped. */
+export const DEFAULT_MAX_DYNAMIC_WINNERS = 16;
+
 /** One application edge out of a unit, resolved at plan time. */
 export interface PlannedApplication {
   keyword: string;
@@ -60,8 +98,17 @@ export interface PlannedApplication {
 }
 
 export interface PlannedUnit {
-  key: string; // `${baseUri}#${pointer}` — canonical unit identity
+  /**
+   * The unit's identity in the plan: its schema location, followed by its
+   * {@link context} when that is not empty (`|dynamic:<anchor>=<winner>` or
+   * `|recursive=<winner>` per binding; `|` cannot appear raw in a URI).
+   * Several units may share one location; read the location from `ref`.
+   */
+  key: string;
+  /** shared by every unit at this location */
   ref: SchemaRef;
+  /** the first declarer bound for every split anchor on the way here */
+  context: DynamicContext;
   kind: "static" | "interpreted";
   cause?: FallbackCause;
   /** static units: resolved outgoing application edges (keyword order preserved) */
@@ -107,10 +154,26 @@ export interface CompilationPlan {
   messageHelpers: LowerMessageHelper[];
   /** interpreted units in stable order; index = target-table slot */
   targets: PlannedUnit[];
+  /** anchors whose sites were specialized per dynamic context, sorted */
+  splitAnchors: SplitAnchor[];
 }
 
-const unitKey = (ref: SchemaRef): string =>
+const locationOf = (ref: SchemaRef): string =>
   schemaLocation(ref.baseUri, ref.pointer);
+
+const NO_CONTEXT: DynamicContext = [];
+const NO_CHAIN: ReadonlyMap<string, string> = new Map();
+
+const unitKey = (ref: SchemaRef, context: DynamicContext): string => {
+  let key = locationOf(ref);
+  for (const b of context) {
+    key +=
+      b.kind === "dynamic"
+        ? `|dynamic:${b.anchor}=${b.winner}`
+        : `|recursive=${b.winner}`;
+  }
+  return key;
+};
 
 const isObj = (v: JsonValue): v is Record<string, JsonValue> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -130,48 +193,127 @@ const isObj = (v: JsonValue): v is Record<string, JsonValue> =>
 // set maps to one target compiles as a static edge. Resolving a site adds
 // its target's subtree — new paths that can reach other sites — so the plan
 // is built in rounds: each round rebuilds from scratch under the current
-// site decisions, then re-settles; decisions move only unknown → resolved →
-// unstable, so the loop ends within (#sites + 1) rounds.
+// decisions, then re-settles every site it met.
+//
+// A site whose set maps to several targets is path-dependent. Its anchor is
+// then SPLIT: a unit's identity becomes its location plus a dynamic context
+// (the first declarer bound so far for each split anchor), so the units
+// below each declaring resource are planned once per winner and every
+// copy's site resolves exactly, from its own context. Copies share one
+// SchemaRef and report one location; nothing downstream of the plan knows
+// they are copies. `maxDynamicWinners` caps the declarers a split anchor
+// may bind, since each adds a copy of everything below it; past the cap the
+// anchor is capped for good and its path-dependent sites island, as every
+// such site did before specialization (and still does at a cap of 0).
+//
+// Termination: a site moves only unknown → resolved → unstable (reset once,
+// when its anchor splits), and an anchor only unsplit → split → capped.
 
 /** A site's decision, carried across rounds. */
 type SiteState =
   | { kind: "resolved"; target: SchemaRef; winner: string | null }
   | { kind: "unstable" };
 
-/** A dynamic-scope site seen in a round: what settling needs to decide it. */
-type RoundSite = {
-  key: string;
-  /** the unit holding the keyword: the scope walk starts from its arrival set */
-  unit: string;
-  lexical: SchemaRef;
-} & ({ kind: "dynamic"; anchor: string } | { kind: "recursive" });
+// The 2019-09 rebinding has no anchor name; one sentinel keys its dataflow.
+const RECURSIVE_ANCHOR = "$recursiveAnchor";
 
-/** The dataflow a site belongs to: one per anchor name, one for recursion. */
-const siteBucket = (site: RoundSite): string =>
-  site.kind === "dynamic" ? `d:${site.anchor}` : "r";
+/** The dataflow an anchor belongs to: one per anchor name, one for recursion. */
+const anchorId = (kind: AnchorKind, anchor: string): string =>
+  kind === "dynamic" ? `d:${anchor}` : "r";
 
-/** Whether a unit's resource declares the site's anchor. */
-const declarerOf =
-  (registry: SchemaRegistry, site: RoundSite) =>
-  (u: PlannedUnit): string | null => {
-    const base = u.ref.baseUri;
-    const declares =
-      site.kind === "dynamic"
-        ? registry.dynamicAnchor(base, site.anchor) !== undefined
-        : registry.hasRecursiveRoot(base);
-    return declares ? base : null;
-  };
+/** How one anchor binds. */
+interface AnchorRules {
+  kind: AnchorKind;
+  anchor: string;
+  /** whether a resource declares the anchor */
+  declares: (resourceUri: string) => boolean;
+  /** where a winning declarer's declaration lands */
+  targetOf: (winner: string) => SchemaRef;
+}
 
-/** The target a winning declarer yields for a site. */
-const targetOf = (
+const anchorRules = (
   registry: SchemaRegistry,
-  site: RoundSite,
-  winner: string,
-): SchemaRef =>
-  site.kind === "dynamic"
-    ? registry.dynamicAnchor(winner, site.anchor)!
-    : registry.rootRef(winner);
+  kind: AnchorKind,
+  anchor: string,
+): AnchorRules =>
+  kind === "dynamic"
+    ? {
+        kind,
+        anchor,
+        declares: (uri) => registry.dynamicAnchor(uri, anchor) !== undefined,
+        targetOf: (winner) => registry.dynamicAnchor(winner, anchor)!,
+      }
+    : {
+        kind,
+        anchor,
+        declares: (uri) => registry.hasRecursiveRoot(uri),
+        targetOf: (winner) => registry.rootRef(winner),
+      };
 
+/**
+ * Plan-wide anchor decisions, owned by buildPlan: an anchor is unsplit (its
+ * sites are decided one by one), split (its sites resolve from the unit
+ * context), or capped (never to be split). Each step is permanent.
+ */
+interface Splits {
+  cap: number;
+  /** the split anchors, by {@link anchorId} */
+  rules: Map<string, AnchorRules>;
+  capped: Set<string>;
+}
+
+const boundWinner = (
+  context: DynamicContext,
+  kind: AnchorKind,
+  anchor: string,
+): string | null => {
+  for (const b of context) {
+    if (b.kind === kind && b.anchor === anchor) return b.winner;
+  }
+  return null;
+};
+
+const compareText = (a: string, b: string): number =>
+  a < b ? -1 : a > b ? 1 : 0;
+
+/**
+ * The context inside `ref`: the outermost-first rule applied forward. Every
+ * split anchor still unbound binds to this unit's resource if that resource
+ * declares it; a bound winner is never replaced.
+ */
+function enter(
+  context: DynamicContext,
+  ref: SchemaRef,
+  splits: Splits,
+): DynamicContext {
+  if (splits.rules.size === 0) return context;
+  let added: DynamicBinding[] | undefined;
+  for (const rules of splits.rules.values()) {
+    if (boundWinner(context, rules.kind, rules.anchor) !== null) continue;
+    if (!rules.declares(ref.baseUri)) continue;
+    (added ??= []).push({
+      kind: rules.kind,
+      anchor: rules.anchor,
+      winner: ref.baseUri,
+    });
+  }
+  if (added === undefined) return context;
+  return [...context, ...added].sort(
+    (a, b) => compareText(a.kind, b.kind) || compareText(a.anchor, b.anchor),
+  );
+}
+
+/** A site of an unsplit anchor met in a round: what settling needs to decide it. */
+interface RoundSite {
+  key: string;
+  /** key of the unit holding the keyword: the scope walk starts from its arrival set */
+  unit: string;
+  kind: AnchorKind;
+  anchor: string;
+  lexical: SchemaRef;
+}
+
+// A unit key may itself hold `|`, so a site key is not split back apart.
 const siteKey = (unit: string, keyword: string, ref: string): string =>
   `${unit}|${keyword}|${ref}`;
 
@@ -189,16 +331,19 @@ type EdgeResolution =
 /**
  * Resolves one application's target the way the interpreter would: lexically
  * for `$ref` and child positions, and for a `$dynamicRef` or `$recursiveRef`
- * through the shared registry prelude plus the current round's site
- * decisions. A dynamic-scope keyword without a `resolution` fact never gets
- * here: the planner islands it first.
+ * through the shared registry prelude, then from the unit's context when the
+ * anchor is split and from the current round's site decisions otherwise. A
+ * dynamic-scope keyword without a `resolution` fact never gets here: the
+ * planner islands it first.
  */
 function resolveEdge(
   registry: SchemaRegistry,
   from: SchemaRef,
+  context: DynamicContext,
   keyword: string,
   app: SubschemaApplication,
   sites: ReadonlyMap<string, SiteState>,
+  splits: Splits,
 ): EdgeResolution {
   try {
     if (app.ref === undefined) {
@@ -213,38 +358,49 @@ function resolveEdge(
         target: registry.resolveRef(app.ref, from.baseUri),
       };
     }
-    const unit = unitKey(from);
-    let site: RoundSite;
+    let anchor: string;
+    let lexical: SchemaRef;
     if (app.resolution === "dynamic") {
-      const { lexical, anchor } = registry.dynamicReference(
-        app.ref,
-        from.baseUri,
-      );
-      if (anchor === null) {
-        return { kind: "resolved", target: lexical, dynamic: { winner: null } };
+      const reference = registry.dynamicReference(app.ref, from.baseUri);
+      if (reference.anchor === null) {
+        return {
+          kind: "resolved",
+          target: reference.lexical,
+          dynamic: { winner: null },
+        };
       }
-      site = {
-        kind: "dynamic",
-        key: siteKey(unit, keyword, app.ref),
-        unit,
-        anchor,
-        lexical,
-      };
+      anchor = reference.anchor;
+      lexical = reference.lexical;
     } else {
-      const { lexical, rebinds } = registry.recursiveReference(
-        app.ref,
-        from.baseUri,
-      );
-      if (!rebinds) {
-        return { kind: "resolved", target: lexical, dynamic: { winner: null } };
+      const reference = registry.recursiveReference(app.ref, from.baseUri);
+      if (!reference.rebinds) {
+        return {
+          kind: "resolved",
+          target: reference.lexical,
+          dynamic: { winner: null },
+        };
       }
-      site = {
-        kind: "recursive",
-        key: siteKey(unit, keyword, app.ref),
-        unit,
-        lexical,
+      anchor = RECURSIVE_ANCHOR;
+      lexical = reference.lexical;
+    }
+    const rules = splits.rules.get(anchorId(app.resolution, anchor));
+    if (rules !== undefined) {
+      // A split anchor: the context names the winner exactly.
+      const winner = boundWinner(context, app.resolution, anchor);
+      return {
+        kind: "resolved",
+        target: winner === null ? lexical : rules.targetOf(winner),
+        dynamic: { winner },
       };
     }
+    const unit = unitKey(from, context);
+    const site: RoundSite = {
+      key: siteKey(unit, keyword, app.ref),
+      unit,
+      kind: app.resolution,
+      anchor,
+      lexical,
+    };
     const state = sites.get(site.key);
     if (state === undefined) return { kind: "pending", site };
     if (state.kind === "unstable") return { kind: "unstable" };
@@ -266,12 +422,14 @@ function resolveEdge(
  * = none so far). Seeded at the root, propagated along every static edge
  * (in-place or child, conditional or not — an over-approximation of real
  * paths, so it only ever errs toward "unstable"), joined by union, to a
- * fixpoint.
+ * fixpoint. Over a graph with copies, each copy has its own arrival set.
  */
 function outermostDeclarers(
   plan: CompilationPlan,
-  decl: (u: PlannedUnit) => string | null,
+  declares: (resourceUri: string) => boolean,
 ): Map<string, Set<string | null>> {
+  const decl = (u: PlannedUnit): string | null =>
+    declares(u.ref.baseUri) ? u.ref.baseUri : null;
   const arrival = new Map<string, Set<string | null>>();
   const root = plan.units.get(plan.rootKey)!;
   arrival.set(root.key, new Set([decl(root)]));
@@ -302,31 +460,70 @@ function outermostDeclarers(
   return arrival;
 }
 
+/** Per split anchor ({@link anchorId}), every declarer some unit's context binds. */
+function boundWinners(
+  units: ReadonlyMap<string, PlannedUnit>,
+): Map<string, Set<string>> {
+  const bound = new Map<string, Set<string>>();
+  for (const unit of units.values()) {
+    for (const b of unit.context) {
+      const id = anchorId(b.kind, b.anchor);
+      let set = bound.get(id);
+      if (set === undefined) bound.set(id, (set = new Set()));
+      set.add(b.winner);
+    }
+  }
+  return bound;
+}
+
 /**
- * Decides every dynamic site the round saw. Returns whether any decision
- * changed (another round is needed). A site whose arrival set maps to one
- * target resolves to it; two or more targets, or a change to an
- * already-resolved site, is unstable — permanently, which is what bounds
- * the round loop.
+ * Specializes an anchor whose site has several targets, unless the cap
+ * forbids it — then the anchor is capped for good.
+ */
+function split(
+  splits: Splits,
+  rules: AnchorRules,
+  winners: ReadonlySet<string | null>,
+): boolean {
+  const id = anchorId(rules.kind, rules.anchor);
+  let distinct = 0;
+  for (const winner of winners) if (winner !== null) distinct++;
+  if (splits.capped.has(id) || distinct > splits.cap) {
+    splits.capped.add(id);
+    return false;
+  }
+  splits.rules.set(id, rules);
+  return true;
+}
+
+/**
+ * Re-derives every site the round met from the round's graph. Returns
+ * whether a decision or an anchor's state changed (another round is
+ * needed). A site whose arrival set maps to one target resolves to it.
+ * Several targets, or a decision whose target moved as the graph grew,
+ * split the anchor (dropping its sites' decisions: the next round resolves
+ * them from unit contexts) or, when the cap forbids that, leave the site
+ * unstable — permanently.
  */
 function settleDynamicSites(
   registry: SchemaRegistry,
   plan: CompilationPlan,
   seen: ReadonlyMap<string, RoundSite>,
   sites: Map<string, SiteState>,
+  splits: Splits,
 ): boolean {
-  if (seen.size === 0) return false;
   const buckets = new Map<string, RoundSite[]>();
   for (const site of seen.values()) {
-    const bucket = siteBucket(site);
+    const bucket = anchorId(site.kind, site.anchor);
     const list = buckets.get(bucket) ?? [];
     list.push(site);
     buckets.set(bucket, list);
   }
   let changed = false;
   for (const list of buckets.values()) {
-    // Every site in a bucket shares the declarer predicate.
-    const arrival = outermostDeclarers(plan, declarerOf(registry, list[0]!));
+    // Every site in a bucket shares the anchor's rules.
+    const rules = anchorRules(registry, list[0]!.kind, list[0]!.anchor);
+    const arrival = outermostDeclarers(plan, rules.declares);
     for (const site of list) {
       const set = arrival.get(site.unit);
       // Unreachable through static edges this round (an ancestor islanded
@@ -334,9 +531,8 @@ function settleDynamicSites(
       if (set === undefined || set.size === 0) continue;
       const targets = new Map<string, SiteState & { kind: "resolved" }>();
       for (const winner of set) {
-        const target =
-          winner === null ? site.lexical : targetOf(registry, site, winner);
-        targets.set(unitKey(target), { kind: "resolved", target, winner });
+        const target = winner === null ? site.lexical : rules.targetOf(winner);
+        targets.set(locationOf(target), { kind: "resolved", target, winner });
       }
       const prev = sites.get(site.key);
       if (prev?.kind === "unstable") continue;
@@ -345,14 +541,26 @@ function settleDynamicSites(
         if (prev === undefined) {
           sites.set(site.key, only!);
           changed = true;
-        } else if (unitKey(prev.target) !== unitKey(only!.target)) {
-          sites.set(site.key, { kind: "unstable" });
-          changed = true;
+          continue;
         }
-      } else {
-        sites.set(site.key, { kind: "unstable" });
-        changed = true;
+        if (locationOf(prev.target) === locationOf(only!.target)) continue;
       }
+      changed = true;
+      if (split(splits, rules, set)) {
+        for (const other of list) sites.delete(other.key);
+        break;
+      }
+      sites.set(site.key, { kind: "unstable" });
+    }
+  }
+  // The cap holds across rounds: an anchor split on one site's winners may
+  // bind more declarers once its copies are planned.
+  const bound = boundWinners(plan.units);
+  for (const id of [...splits.rules.keys()]) {
+    if ((bound.get(id)?.size ?? 0) > splits.cap) {
+      splits.rules.delete(id);
+      splits.capped.add(id);
+      changed = true;
     }
   }
   return changed;
@@ -379,6 +587,17 @@ export interface PlanOptions {
    * covers less). "flag" keeps the static-coverage fast path.
    */
   output?: "flag" | "list";
+  /**
+   * How many declaring resources one path-dependent `$dynamicAnchor` (or
+   * the 2019-09 recursive anchor) may bind before the planner stops
+   * specializing it. A `$dynamicRef` whose target depends on the path
+   * compiles by planning the units below each declaring resource once per
+   * declarer, so each one adds a copy of that subtree to the artifact. Past
+   * the limit, and always at `0`, such a site is evaluated by the
+   * interpreter instead (cause `"dynamic"`). Default
+   * {@link DEFAULT_MAX_DYNAMIC_WINNERS}.
+   */
+  maxDynamicWinners?: number;
 }
 
 export function buildPlan(
@@ -386,14 +605,30 @@ export function buildPlan(
   schemaUri: string,
   options: PlanOptions = {},
 ): CompilationPlan {
+  const cap = options.maxDynamicWinners ?? DEFAULT_MAX_DYNAMIC_WINNERS;
+  if (!Number.isInteger(cap) || cap < 0) {
+    throw new RangeError("maxDynamicWinners must be a non-negative integer");
+  }
   const registry = engine.registry;
   const rootRef = registry.rootRef(schemaUri);
   // Rounds: see "Dynamic-reference sites" above. A schema without dynamic
   // sites settles in one round.
   const sites = new Map<string, SiteState>();
+  const splits: Splits = { cap, rules: new Map(), capped: new Set() };
   for (;;) {
-    const round = planRound(registry, rootRef, options, sites);
-    if (!settleDynamicSites(registry, round.plan, round.sites, sites)) {
+    const round = planRound(registry, rootRef, options, sites, splits);
+    if (!settleDynamicSites(registry, round.plan, round.sites, sites, splits)) {
+      const bound = boundWinners(round.plan.units);
+      round.plan.splitAnchors = [...splits.rules.entries()]
+        .map(([id, rules]) => ({
+          kind: rules.kind,
+          anchor: rules.anchor,
+          winners: [...(bound.get(id) ?? [])].sort(compareText),
+        }))
+        .sort(
+          (a, b) =>
+            compareText(a.kind, b.kind) || compareText(a.anchor, b.anchor),
+        );
       return round.plan;
     }
   }
@@ -404,27 +639,38 @@ function planRound(
   rootRef: SchemaRef,
   options: PlanOptions,
   sites: ReadonlyMap<string, SiteState>,
+  splits: Splits,
 ): { plan: CompilationPlan; sites: Map<string, RoundSite> } {
   const units = new Map<string, PlannedUnit>();
   const patterns = new Set<string>();
   const formats = new Set<string>();
   const roundSites = new Map<string, RoundSite>();
+  // One SchemaRef per location, shared by every copy of it.
+  const refs = new Map<string, SchemaRef>();
 
-  // inPlaceChain: units connected to the current edge via consecutive
-  // in-place applications — a back-edge into this chain is an in-place
-  // cycle (same-cursor re-entry, InfiniteLoopError class) and its target
-  // must stay interpreted. A descending edge resets the chain.
+  // `context` is the entry context (the caller applied `enter`).
+  // inPlaceChain: the units connected to the current edge via consecutive
+  // in-place applications, as location → unit key — a back-edge to a
+  // location on this chain is an in-place cycle (same-cursor re-entry,
+  // InfiniteLoopError class), whatever context it would be entered in, since
+  // the interpreter's guard keys on location; the unit on the chain must
+  // stay interpreted. A descending edge resets the chain.
   const plan = (
-    ref: SchemaRef,
-    inPlaceChain: readonly string[],
+    found: SchemaRef,
+    context: DynamicContext,
+    inPlaceChain: ReadonlyMap<string, string>,
   ): PlannedUnit => {
-    const key = unitKey(ref);
+    const location = locationOf(found);
+    let ref = refs.get(location);
+    if (ref === undefined) refs.set(location, (ref = found));
+    const key = unitKey(ref, context);
     const existing = units.get(key);
     if (existing) return existing;
 
     const unit: PlannedUnit = {
       key,
       ref,
+      context,
       kind: "static",
       edges: [],
       coverage: null,
@@ -489,7 +735,15 @@ function planRound(
           return unit;
         }
         for (const app of apps) {
-          const r = resolveEdge(registry, ref, entry.name, app, sites);
+          const r = resolveEdge(
+            registry,
+            ref,
+            context,
+            entry.name,
+            app,
+            sites,
+            splits,
+          );
           if (r.kind === "unstable") {
             unit.kind = "interpreted";
             unit.cause = "dynamic";
@@ -548,7 +802,15 @@ function planRound(
       } else {
         // Flag mode: static-coverage licensing is sound (verdict-only), so a
         // consumer whose coverage kind is statically known keeps the fast path.
-        const halves = coverageHalves(registry, ref, new Set(), true, sites);
+        const halves = coverageHalves(
+          registry,
+          ref,
+          context,
+          new Set(),
+          true,
+          sites,
+          splits,
+        );
         const needsNames = present.some(
           (k) => (k.facts.consumes?.length ?? 0) > 0 && k.facts.evaluatesNames,
         );
@@ -584,7 +846,8 @@ function planRound(
     for (const { name, facts } of present) {
       for (const app of facts.applications ?? []) {
         const r =
-          preResolved.get(app) ?? resolveEdge(registry, ref, name, app, sites);
+          preResolved.get(app) ??
+          resolveEdge(registry, ref, context, name, app, sites, splits);
         if (r.kind === "pending") continue; // decided by settling; no edge yet
         if (r.kind === "unresolvable" || r.kind === "unstable") {
           // Lazy-failure parity: the interpreter throws only when the
@@ -597,31 +860,38 @@ function planRound(
           return unit;
         }
         const target = r.target;
+        const targetContext = enter(context, target, splits);
         const edge: PlannedApplication =
           r.dynamic === undefined
-            ? { keyword: name, app, targetKey: unitKey(target) }
+            ? { keyword: name, app, targetKey: unitKey(target, targetContext) }
             : {
                 keyword: name,
                 app,
-                targetKey: unitKey(target),
+                targetKey: unitKey(target, targetContext),
                 dynamic: r.dynamic,
               };
-        const targetKey = edge.targetKey;
         if (app.mode === "inPlace") {
-          if (inPlaceChain.includes(targetKey) || targetKey === key) {
+          const targetLocation = locationOf(target);
+          const onChain =
+            targetLocation === location
+              ? key
+              : inPlaceChain.get(targetLocation);
+          if (onChain !== undefined) {
             // In-place cycle: same-cursor re-entry. The interpreter's
-            // seen-set gives exact InfiniteLoopError parity.
-            const t =
-              units.get(targetKey) ?? plan(target, [...inPlaceChain, key]);
+            // seen-set gives exact InfiniteLoopError parity. The unit that
+            // islands is the one on this path, which the edge then names:
+            // a copy of the location in another context is not re-entered.
+            const t = units.get(onChain)!;
             t.kind = "interpreted";
             t.cause = "cycle";
             t.edges = [];
+            edge.targetKey = onChain;
             unit.edges.push(edge);
             continue;
           }
-          plan(target, [...inPlaceChain, key]);
+          plan(target, targetContext, new Map(inPlaceChain).set(location, key));
         } else {
-          plan(target, []);
+          plan(target, targetContext, NO_CHAIN);
         }
         unit.edges.push(edge);
       }
@@ -629,7 +899,7 @@ function planRound(
     return unit;
   };
 
-  const root = plan(rootRef, []);
+  const root = plan(rootRef, enter(NO_CONTEXT, rootRef, splits), NO_CHAIN);
 
   // Coverage-region fixpoint (COMPILED-CONSUMERS.md phase B). A tracked
   // consumer's coverage comes from its own producers AND, recursively, its
@@ -704,6 +974,7 @@ function planRound(
       formats: [...formats],
       messageHelpers: [],
       targets,
+      splitAnchors: [],
     },
     sites: roundSites,
   };
@@ -723,15 +994,19 @@ interface CoverageHalves {
  * transitive targets, consumer facts count (post-success contribution).
  * Facts come from analyze() and are valid regardless of which tier
  * evaluates the target, so contribution is independent of compilability.
+ * A dynamic-reference edge resolves from `context` when its anchor is
+ * split, so each copy of a consumer is licensed against its own coverage.
  */
 function coverageHalves(
   registry: SchemaRegistry,
   ref: SchemaRef,
+  context: DynamicContext,
   visiting: Set<string>,
   excludeConsumers: boolean,
   sites: ReadonlyMap<string, SiteState>,
+  splits: Splits,
 ): CoverageHalves {
-  const key = unitKey(ref);
+  const key = unitKey(ref, context);
   if (visiting.has(key)) return { name: null, index: null }; // cycle
   visiting.add(key);
   try {
@@ -803,9 +1078,27 @@ function coverageHalves(
         }
         // A dynamic site resolves the way the plan resolves it — a pending
         // or unstable site is statically unknowable, like an unresolvable ref.
-        const r = resolveEdge(registry, ref, entry.name, app, sites);
+        const r = resolveEdge(
+          registry,
+          ref,
+          context,
+          entry.name,
+          app,
+          sites,
+          splits,
+        );
         if (r.kind !== "resolved") return { name: null, index: null };
-        fold(coverageHalves(registry, r.target, visiting, false, sites));
+        fold(
+          coverageHalves(
+            registry,
+            r.target,
+            enter(context, r.target, splits),
+            visiting,
+            false,
+            sites,
+            splits,
+          ),
+        );
       }
       if (!acc.name && !acc.index) return acc; // both dynamic already
     }

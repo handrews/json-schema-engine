@@ -151,12 +151,15 @@ describe("compiled annotations vs interpreter", () => {
   });
 
   it("harvests annotations from an interpreted $dynamicRef island", () => {
-    // An unstable site keeps islanding; its target's title comes back
-    // through the trampoline's harvest.
+    // A path-dependent site islands when specialization is off; its
+    // target's title comes back through the trampoline's harvest.
     const schema = DYNAMIC_SEEDS.unstableRecursive.schema;
     const engine = createEngine();
     const uri = engine.registerSchema(schema, "https://ann.example/dyn-island");
-    const artifact = compileList(engine, uri, { annotations: true });
+    const artifact = compileList(engine, uri, {
+      annotations: true,
+      maxDynamicWinners: 0,
+    });
     // The island must actually be interpreted (a trampoline target exists).
     expect(artifact.plan.targets.length).toBeGreaterThan(0);
     const instance = { kind: "strict", child: {} };

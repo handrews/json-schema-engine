@@ -135,6 +135,12 @@ const h_mof = (instance, divisor) => {
 export interface StandaloneOptions {
   /** depth bound baked into the module; defaults to core's DEFAULT_MAX_DEPTH */
   maxDepth?: number;
+  /**
+   * As for runtime compilation ({@link PlanOptions.maxDynamicWinners}). At
+   * `0`, a schema with a path-dependent `$dynamicRef` is refused, since the
+   * site would need the interpreter.
+   */
+  maxDynamicWinners?: number;
 }
 
 /**
@@ -149,7 +155,9 @@ export function emitStandalone(
   schemaUri: string,
   options: StandaloneOptions = {},
 ): string {
-  const plan = buildPlan(engine, schemaUri);
+  const plan = buildPlan(engine, schemaUri, {
+    maxDynamicWinners: options.maxDynamicWinners,
+  });
   if (plan.targets.length > 0) {
     const causes = [...new Set(plan.targets.map((t) => t.cause))].join(", ");
     throw new StandaloneUnsupportedError(

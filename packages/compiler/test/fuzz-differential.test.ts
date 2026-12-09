@@ -38,14 +38,20 @@ import {
 // (COMPILED-CONSUMERS.md phase B) and the `$dynamicRef` / `$recursiveRef`
 // corpora (ADR 0004: statically resolved sites and unstable islands). `extra` keeps each
 // corpus's per-group seed streams distinct.
+// The dynamic corpora run twice: under the default planner, where a
+// path-dependent site is specialized into copies, and with specialization
+// off (`maxDynamicWinners: 0`), where it islands through the trampoline.
 const SEED_CORPORA: readonly [
   name: string,
   groups: typeof CONSUMER_SEED_GROUPS,
   extra: number,
+  maxDynamicWinners?: number,
 ][] = [
   ["consumer-seeds", CONSUMER_SEED_GROUPS, 0],
   ["dynamic-seeds", DYNAMIC_SEED_GROUPS, 1],
   ["recursive-seeds", RECURSIVE_SEED_GROUPS, 2],
+  ["dynamic-seeds-unspecialized", DYNAMIC_SEED_GROUPS, 3, 0],
+  ["recursive-seeds-unspecialized", RECURSIVE_SEED_GROUPS, 4, 0],
 ];
 
 const SUITE_DIR = join(
@@ -71,14 +77,18 @@ interface SuiteGroup {
 }
 
 /** Flag-mode factory for one group: prepare() registers + compiles a validator. */
-function flagFactoryFor(file: string, groupIndex: number): DifferentialFactory {
+function flagFactoryFor(
+  file: string,
+  groupIndex: number,
+  maxDynamicWinners?: number,
+): DifferentialFactory {
   const baseUri = `https://fuzz.example/${file}/${String(groupIndex)}`;
   return {
     prepare(schema) {
       try {
         const engine = createEngine();
         const uri = engine.registerSchema(schema, baseUri);
-        const artifact = compileValidator(engine, uri);
+        const artifact = compileValidator(engine, uri, { maxDynamicWinners });
         return {
           interpret: runSide((x) => engine.evaluate(uri, x).valid),
           validate: runSide((x) => artifact.validate(x)),
@@ -157,11 +167,11 @@ describe("compiled ≡ interpreted differential fuzz (M6.3)", () => {
   // tracking can be subtly wrong, so — like annotation-seeds — this corpus
   // always runs in full, never subsetted. It belongs on the FLAG leg above
   // all: the flag verdict is exactly what coverage tracking decides.
-  for (const [corpus, groups, extra] of SEED_CORPORA)
+  for (const [corpus, groups, extra, maxDynamicWinners] of SEED_CORPORA)
     describe(corpus, () => {
       groups.forEach((group, gi) => {
         it(group.description, () => {
-          const factory = flagFactoryFor(corpus, gi);
+          const factory = flagFactoryFor(corpus, gi, maxDynamicWinners);
           const sides = factory.prepare(group.schema);
           expect(sides).toBeDefined(); // the corpus must register, or the nudge is vacuous
           registrableGroups++;
@@ -216,14 +226,21 @@ const LIST_SEED = 0x9e3779b9;
 const LIST_MUTATIONS_PER_GROUP = 45;
 
 /** List-mode factory for one group: compares full {valid, errors} output. */
-function listFactoryFor(file: string, groupIndex: number): DifferentialFactory {
+function listFactoryFor(
+  file: string,
+  groupIndex: number,
+  maxDynamicWinners?: number,
+): DifferentialFactory {
   const baseUri = `https://fuzz.example/${file}/${String(groupIndex)}/list`;
   return {
     prepare(schema) {
       try {
         const engine = createEngine();
         const uri = engine.registerSchema(schema, baseUri);
-        const artifact = compileList(engine, uri, { errorParams: true });
+        const artifact = compileList(engine, uri, {
+          errorParams: true,
+          maxDynamicWinners,
+        });
         return {
           interpret: runListSide((x) => {
             const r = engine.evaluate(uri, x, {
@@ -309,11 +326,11 @@ describe("compiled ≡ interpreted list-output differential fuzz (M8.6, subset)"
   // Compiled-consumer corpus in list mode: the consumer sweep also emits
   // errors, so list-output parity (error content and order) over these shapes
   // needs its own pressure. Full corpus, never subsetted.
-  for (const [corpus, groups, extra] of SEED_CORPORA)
+  for (const [corpus, groups, extra, maxDynamicWinners] of SEED_CORPORA)
     describe(corpus, () => {
       groups.forEach((group, gi) => {
         it(`${group.description} (list mode)`, () => {
-          const factory = listFactoryFor(corpus, gi);
+          const factory = listFactoryFor(corpus, gi, maxDynamicWinners);
           const sides = factory.prepare(group.schema);
           expect(sides).toBeDefined(); // the corpus must register, or the nudge is vacuous
 
@@ -370,6 +387,7 @@ const ANN_MUTATIONS_PER_GROUP = 45;
 function annotationsFactoryFor(
   file: string,
   groupIndex: number,
+  maxDynamicWinners?: number,
 ): DifferentialFactory {
   const baseUri = `https://fuzz.example/${file}/${String(groupIndex)}/ann`;
   return {
@@ -380,6 +398,7 @@ function annotationsFactoryFor(
         const artifact = compileList(engine, uri, {
           errorParams: true,
           annotations: true,
+          maxDynamicWinners,
         });
         return {
           interpret: runAnnotationsSide((x) => {
@@ -496,11 +515,11 @@ describe("compiled ≡ interpreted annotations differential fuzz (subset)", () =
   // both reads coverage and re-emits the annotations that fed it, so its
   // annotation output needs the same full pressure. Distinct fi so its
   // per-group seed streams never collide with annotation-seeds.
-  for (const [corpus, groups, extra] of SEED_CORPORA)
+  for (const [corpus, groups, extra, maxDynamicWinners] of SEED_CORPORA)
     describe(corpus, () => {
       groups.forEach((group, gi) => {
         it(`${group.description} (annotations mode)`, () => {
-          const factory = annotationsFactoryFor(corpus, gi);
+          const factory = annotationsFactoryFor(corpus, gi, maxDynamicWinners);
           const sides = factory.prepare(group.schema);
           expect(sides).toBeDefined(); // the corpus must register, or the nudge is vacuous
           runPool(factory, sides!, corpus, files.length + 1 + extra, gi, group);

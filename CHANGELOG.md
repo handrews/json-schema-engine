@@ -6,8 +6,38 @@ errors they raise may change between releases.
 
 ## [Unreleased]
 
+### Added
+
+- **Path-dependent `$dynamicRef` and `$recursiveRef` sites compile.** A
+  site whose target differs by path used to be an interpreted island, so
+  an extensible recursive type (a base that several extensions
+  re-declare) ran every nested node through the interpreter. The planner
+  now splits such an anchor: a unit is identified by its schema location
+  plus a dynamic context, the first declaring resource bound on the path
+  for each split anchor, and the units below each declarer are planned
+  once per declarer, so every copy's site is a static edge. Copies report
+  the same schema locations and the output is the interpreter's. The
+  official-suite plan census has no dynamic island left in either dialect
+  (2020-12: 1 → 0; 2019-09: 2 → 0), and those schemas now emit standalone
+  modules. `maxDynamicWinners` (default 16) on `compileValidator`,
+  `compileList`, `compileEvaluator`, `emitStandalone` and `buildPlan`
+  caps the declarers one anchor may have; past it, and always at `0`, the
+  site islands as before. `CompilationPlan.splitAnchors`,
+  `PlannedUnit.context`, and `CompilationExplanation.splitAnchors` /
+  `specializedUnits` report what was specialized; a resolved site also
+  carries `location` and `targetLocation`. The design is the Python
+  engine's (its 0.0.4).
+
 ### Changed
 
+- **Breaking:** a planned unit's key is no longer always its schema
+  location. A specialized copy's key is the location followed by
+  `|dynamic:{anchor}={declarer}` or `|recursive={declarer}`, so
+  `PlannedUnit.key`, `CompilationPlan.units` keys, `targetKey`, and the
+  `unit` / `target` / `interpretedKeys` fields of an explanation can carry
+  that suffix. Read `PlannedUnit.ref`, or a resolved site's `location` and
+  `targetLocation`, when a location is wanted. With `maxDynamicWinners: 0`
+  every key is a location, as before.
 - **Breaking:** `schemaLocation` and `absoluteKeywordLocation` are URIs:
   the JSON Pointer in the fragment is percent-encoded exactly where RFC
   3986's `fragment` production requires — space, `"`, `<`, `>`, `\`,

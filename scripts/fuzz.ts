@@ -56,8 +56,15 @@ import {
 } from "@json-schema-engine/test-kit";
 
 // FUZZ_CONSERVATIVE=1 referees the optimizations-off configuration (M6.5).
+// FUZZ_MAX_DYNAMIC_WINNERS=<n> sets the planner's specialization cap: unset,
+// a path-dependent `$dynamicRef`/`$recursiveRef` site is compiled as copies
+// per declarer; at 0 it islands, which keeps the trampoline under pressure.
+const MAX_DYNAMIC_WINNERS = process.env.FUZZ_MAX_DYNAMIC_WINNERS;
 const COMPILE_OPTS = {
   conservative: process.env.FUZZ_CONSERVATIVE === "1",
+  ...(MAX_DYNAMIC_WINNERS === undefined
+    ? {}
+    : { maxDynamicWinners: Number(MAX_DYNAMIC_WINNERS) }),
 };
 // FUZZ_LIST=1 referees list-output parity: both sides' full {valid, errors}
 // results are compared as canonical JSON (ordered — list artifacts never

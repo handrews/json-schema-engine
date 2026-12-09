@@ -40,8 +40,13 @@ export type {
   PlannedApplication,
   DynamicResolution,
   FallbackCause,
+  AnchorKind,
+  DynamicBinding,
+  DynamicContext,
+  SplitAnchor,
+  PlanOptions,
 } from "./plan.js";
-export { buildPlan } from "./plan.js";
+export { buildPlan, DEFAULT_MAX_DYNAMIC_WINNERS } from "./plan.js";
 export { explainCompilation } from "./explain.js";
 export type { CompilationExplanation, ResolvedDynamicSite } from "./explain.js";
 export { serializePlan } from "./serialize/index.js";
@@ -58,6 +63,13 @@ export interface CompileOptions {
    * user-facing tuning knob.
    */
   conservative?: boolean;
+  /**
+   * How many declaring resources a path-dependent `$dynamicRef` or
+   * `$recursiveRef` anchor may bind before the planner stops specializing
+   * it and leaves its sites to the interpreter; `0` never specializes
+   * ({@link PlanOptions.maxDynamicWinners}). Default 16.
+   */
+  maxDynamicWinners?: number;
 }
 
 /** Options for {@link compileList}. */
@@ -170,7 +182,9 @@ export function compileValidator(
   schemaUri: string,
   options: CompileOptions = {},
 ): CompiledArtifact {
-  const plan = buildPlan(engine, schemaUri);
+  const plan = buildPlan(engine, schemaUri, {
+    maxDynamicWinners: options.maxDynamicWinners,
+  });
   // Compilation is synchronous, so the plan (built from the live registry)
   // and this snapshot see one state; the artifact's islands never see a
   // later registration.
@@ -225,7 +239,10 @@ export function compileList(
   const selection = options.annotations ?? false;
   const collect = selection !== false;
   const errorParams = options.errorParams ?? false;
-  const plan = buildPlan(engine, schemaUri, { output: "list" });
+  const plan = buildPlan(engine, schemaUri, {
+    output: "list",
+    maxDynamicWinners: options.maxDynamicWinners,
+  });
   const registry = engine.registry.snapshot();
   const source = serializePlan(plan, registry, {
     flags: options.conservative
@@ -320,7 +337,10 @@ export function compileEvaluator(
   const collect = selection !== false;
   const errorParams = options.errorParams ?? false;
   const retain = options.verbose ?? false;
-  const plan = buildPlan(engine, schemaUri, { output: "list" });
+  const plan = buildPlan(engine, schemaUri, {
+    output: "list",
+    maxDynamicWinners: options.maxDynamicWinners,
+  });
   const registry = engine.registry.snapshot();
   const source = serializePlan(plan, registry, {
     flags: options.conservative
